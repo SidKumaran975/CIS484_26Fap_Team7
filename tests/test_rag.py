@@ -308,6 +308,9 @@ class CourseTests(unittest.TestCase):
                 output_path.write_bytes(b"generated media")
 
             with patch.object(generator, "_run", side_effect=fake_run):
+                audio = generator.generate("What is ACID compliance?", speech_only=True)
+                self.assertTrue(audio.endswith(".wav"))
+                self.assertEqual(len(commands), 1)
                 first = generator.generate("What is ACID compliance?")
                 second = generator.generate("What is ACID compliance?")
 

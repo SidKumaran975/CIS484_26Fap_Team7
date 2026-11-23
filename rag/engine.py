@@ -95,13 +95,11 @@ class AssessmentEngine:
             objective_id: self.assessment.objectives[objective_id]
             for objective_id in question.objectives
         }
-        previous = self.sessions.transcripts_for_question(session_id, question.id)
-        combined_response = "\n".join(previous + [transcript])
         query = "\n".join(
             [
                 f"Question: {question.prompt}",
                 "Objectives: " + " ".join(objectives.values()),
-                f"Student response: {combined_response}",
+                f"Student response: {transcript}",
             ]
         )
         with analytics_stage("retrieval"):
@@ -110,7 +108,7 @@ class AssessmentEngine:
             evaluation = self.evaluator.evaluate(
                 question,
                 self.assessment.objectives,
-                combined_response,
+                transcript,
                 retrieved,
             )
         recorder = current_run()
@@ -145,16 +143,22 @@ class AssessmentEngine:
             if not next_prompt:
                 with analytics_stage("follow_up_generation"):
                     next_prompt = self.evaluator.generate_follow_up(
-                        question, combined_response, evaluation, current_prompt
+                        question, transcript, evaluation, current_prompt
                     )
             progress = (question_index, follow_up_count + 1, False)
 
+        saved_evaluation = evaluation.model_dump()
+        saved_evaluation["attainment_metrics"] = [
+            {"criterion_id": c.id, "text": c.description, "rating_descriptions": c.rating_descriptions,
+             **({"scope": c.scope} if c.scope else {})}
+            for c in question.rubric if c.rating_descriptions
+        ]
         turn_id = self.sessions.record_turn_and_update(
             session_id=session_id,
             question_id=question.id,
             prompt=current_prompt,
             transcript=transcript,
-            evaluation=evaluation.model_dump(),
+            evaluation=saved_evaluation,
             retrieved=[chunk.model_dump() for chunk in retrieved],
             action=action,
             question_index=progress[0],

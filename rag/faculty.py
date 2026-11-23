@@ -13,6 +13,7 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request
 
+from .attainment_metrics import question_rating_metric
 from .config import ROOT_DIR, Settings
 from .engine import AssessmentEngine
 from .schemas import AssessmentDefinition, Question, RubricCriterion
@@ -96,7 +97,8 @@ def assessment_from_exam(exam: dict) -> AssessmentDefinition:
     for question_number, raw in enumerate(exam.get("questions", []), start=1):
         question_id = str(raw.get("id") or f"Q{question_number:03d}")
         key_points = [str(point).strip() for point in raw.get("key_points", []) if str(point).strip()]
-        if not key_points:
+        ratings = raw.get("attainment_rubric")
+        if not key_points and not ratings:
             key_points = ["The response directly and accurately addresses the question."]
         objective_ids: list[str] = []
         rubric: list[RubricCriterion] = []
@@ -105,7 +107,18 @@ def assessment_from_exam(exam: dict) -> AssessmentDefinition:
             criterion_id = f"{question_id}_R{point_number}"
             objectives[objective_id] = point
             objective_ids.append(objective_id)
-            rubric.append(RubricCriterion(id=criterion_id, description=point, required=True))
+            if not ratings:
+                rubric.append(RubricCriterion(id=criterion_id, description=point, required=True))
+        if ratings:
+            metric = question_rating_metric(question_id, ratings)
+            rubric.append(RubricCriterion(id=metric["criterion_id"], description=metric["text"],
+                                          rating_descriptions=ratings, scope="question"))
+        for metric in exam.get("attainment_metrics", []):
+            rubric.append(RubricCriterion(
+                id=f"{question_id}_{metric['id']}",
+                description=metric["metric"],
+                rating_descriptions={"met": metric["met"], "partial": metric["partially_met"], "not_met": metric["not_met"]},
+            ))
         questions.append(
             Question(
                 id=question_id,

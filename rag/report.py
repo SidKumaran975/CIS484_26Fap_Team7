@@ -21,6 +21,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .attainment_metrics import question_rating_metric
+
 # Best status first. A key point keeps the best status reached in any turn,
 # so a follow-up that draws out a missing idea counts toward attainment.
 STATUS_RANK = {"met": 3, "partial": 2, "not_met": 1, "insufficient_evidence": 0}
@@ -156,6 +158,9 @@ def build_attainment_report(exam: dict, session: dict, turns: list[dict]) -> dic
             }
         )
 
+    # Keep historical labels tied to the evaluation that used them, even after republishing.
+    first_turn = min((turn for group in turns_by_question.values() for turn in group),
+                     key=lambda t: t["turn_number"], default=None)
     questions = []
     for number, raw in enumerate(exam.get("questions", []) or [], start=1):
         # Same ID and key-point rules the assessment engine uses, so each
@@ -170,6 +175,27 @@ def build_attainment_report(exam: dict, session: dict, turns: list[dict]) -> dic
             for index, text in enumerate(texts, start=1)
         ]
         question_turns = turns_by_question.get(question_id, [])
+        metric_points = {}
+        for turn in question_turns:
+            for metric in turn["evaluation"].get("attainment_metrics", []):
+                metric_points[metric["criterion_id"]] = metric
+        if not question_turns and raw.get("attainment_rubric"):
+            metric = question_rating_metric(question_id, raw["attainment_rubric"])
+            metric_points[metric["criterion_id"]] = metric
+        if any(metric.get("scope") == "question" for metric in metric_points.values()):
+            key_points = []
+        if not question_turns and first_turn:
+            for metric in first_turn["evaluation"].get("attainment_metrics", []):
+                if metric.get("scope") == "question":
+                    continue
+                suffix = metric["criterion_id"].rsplit("_M", 1)[-1]
+                cid = f"{question_id}_M{suffix}"
+                metric_points[cid] = {**metric, "criterion_id": cid}
+        elif not question_turns and not first_turn:
+            for metric in exam.get("attainment_metrics", []):
+                cid = f"{question_id}_{metric['id']}"
+                metric_points[cid] = {"criterion_id": cid, "text": metric["metric"]}
+        key_points.extend(metric_points.values())
         exchanges = []
         previous_action = ""
         for index, turn in enumerate(question_turns):
@@ -217,7 +243,9 @@ def build_attainment_report(exam: dict, session: dict, turns: list[dict]) -> dic
                 criterion_id = str(result.get("criterion_id", ""))
                 if criterion_id and criterion_id not in found:
                     found.append(criterion_id)
-        key_points = [{"criterion_id": cid, "text": cid} for cid in found]
+        saved_metrics = {m["criterion_id"]: m for t in question_turns
+                         for m in t["evaluation"].get("attainment_metrics", [])}
+        key_points = [saved_metrics.get(cid, {"criterion_id": cid, "text": cid}) for cid in found]
         exchanges = []
         previous_action = ""
         for index, turn in enumerate(question_turns):

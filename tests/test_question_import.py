@@ -5,6 +5,7 @@ from docx import Document
 from openpyxl import Workbook
 
 from rag.question_import import (
+    match_question_rubrics,
     parse_question_csv,
     parse_question_docx,
     parse_question_file,
@@ -108,6 +109,21 @@ class QuestionImportTests(unittest.TestCase):
             parse_question_csv(formula_csv, "questions.csv")
         with self.assertRaisesRegex(ValueError, "Question column"):
             parse_question_csv(b"Topic,Answer\nACID,Atomicity\n", "questions.csv")
+
+    def test_excel_rubric_rejects_incomplete_and_ambiguous_rows(self):
+        header = ["Question", "Met", "Partially Met", "Not Met"]
+        row = ["What is a transaction?", "All steps", "Some steps", "No relevant steps"]
+        for rows, error in [
+            ([header[:-1], row], "one column each"),
+            ([header, row[:-1]], "Row 2"),
+            ([header, [*row[:-1], "=A2"]], "formula"),
+            ([header, row, row], "Row 3"),
+        ]:
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, error):
+                parse_question_xlsx(workbook_bytes(lambda w: [w.active.append(r) for r in rows]), "rubric.xlsx")
+        rows = parse_question_xlsx(workbook_bytes(lambda w: [w.active.append(r) for r in (header, row)]), "rubric.xlsx")
+        with self.assertRaisesRegex(ValueError, "more than once"):
+            match_question_rubrics(rows, {"q1": row[0], "q2": row[0]})
 
     def test_file_dispatch_and_unsupported_format(self):
         questions = parse_question_file(

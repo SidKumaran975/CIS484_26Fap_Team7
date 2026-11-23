@@ -6,7 +6,7 @@ For this Windows 11 / WSL2 installation, use `Start-Local.cmd` and see
 This repository contains a local AI oral-assessment pipeline:
 
 1. A professor creates a course, uploads files or a folder, reviews generated questions, and publishes an exam in the faculty portal.
-   A professor may alternatively import premade questions from DOCX, XLSX, or CSV and review them in the same draft workflow.
+   A professor may alternatively import premade questions from DOCX, XLSX, or CSV and review them in the same draft workflow. In the Excel template, enter one question per row with **Met**, **Partially Met**, and **Not Met** descriptions. Import the workbook to create a draft, or attach it under **Review Questions → Question rubrics (Excel)** to match existing prompts. Save or publish the reviewed draft. Optional key points supply context for questions with a rubric.
 2. Uploaded files are preserved by course and embedded locally into a separate on-disk Qdrant index for that course.
 3. The browser records an answer and Faster Whisper transcribes it.
 4. Ollama retrieves evidence, evaluates the rubric, and creates a follow-up or
@@ -97,15 +97,23 @@ Wav2Lip/checkpoints/wav2lip.pth
 Wav2Lip/face_detection/detection/sfd/s3fd.pth
 ```
 
-Every preloaded question and generated follow-up must return an examiner MP4;
-the student cannot begin recording until that video finishes. The page attempts
-to play each new video automatically and provides a replay button when browser
-autoplay rules require a click. Generated media is cached by question and asset
-version in `runtime/media`, so repeated questions do not need to be rendered
-again. On a Mac CPU, a new dynamic follow-up can take tens of seconds to render;
-the NVIDIA server should be substantially faster. `MEDIA_MODE=none` remains an
-explicit developer diagnostic override, but it is not the normal assessment
-path.
+Publishing prepares every fixed question with the selected examiner and places the
+finished clips in `runtime/media` (or the shared `MEDIA_DIR`). Students can start
+the new version once preparation finishes. Republish an older exam to prepare it
+or to use a newly uploaded professor voice and photo.
+
+For a live follow-up the student hears the synthesized audio as soon as it is
+ready. Wav2Lip builds the replay video from the same audio in the background.
+Set `FOLLOW_UP_PLAYBACK=video` to wait for the avatar on every turn. The recording
+controls unlock after question playback. An examiner video in the report is a
+rendering of the question; the session recording shows what the student saw.
+
+At session start the assessment service asks Ollama to warm the evaluator.
+`EVALUATOR_KEEP_ALIVE` controls its requested idle time (default `15m`).
+Native launches automatically select CUDA for Whisper when detected and otherwise
+use CPU. Set `WHISPER_DEVICE=cpu` to reserve the GPU for other models. The Analytics
+view records preparation, transcription, rubric evaluation and examiner media
+timings. Startup metrics include the selected Whisper device and precision.
 
 ## Orchestration
 

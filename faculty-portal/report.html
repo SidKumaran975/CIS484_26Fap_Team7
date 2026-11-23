@@ -160,7 +160,10 @@ function attainmentCell(a) {
   const points = a.key_points.map(p => `
     <li class="point">
       <span class="status s-${esc(p.status)}">${esc(p.status_label)}</span>
-      <div>${esc(p.text)}
+      <div>${p.scope === "question" ? "<strong>Question rubric</strong> · " : p.rating_descriptions ? "<strong>Exam metric</strong> · " : ""}${esc(p.text)}
+        ${p.rating_descriptions ? `<details><summary>Professor’s rating guide</summary>
+          <div>Met: ${esc(p.rating_descriptions.met)}</div><div>Partially met: ${esc(p.rating_descriptions.partial)}</div>
+          <div>Not met: ${esc(p.rating_descriptions.not_met)}</div></details>` : ""}
         ${p.evidence || p.reason ? `<details><summary>Why${p.turn_number ? ` (turn ${p.turn_number})` : ""}</summary>
           ${p.evidence ? `<div>Student said: “${esc(p.evidence)}”</div>` : ""}
           ${p.reason ? `<div>${esc(p.reason)}</div>` : ""}</details>` : ""}

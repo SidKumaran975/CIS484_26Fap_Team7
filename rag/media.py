@@ -2,10 +2,11 @@ import os
 import subprocess
 import sys
 import threading
+from tempfile import TemporaryDirectory
 from hashlib import sha256
 from pathlib import Path
 
-from .analytics import analytics_stage
+from .analytics import analytics_stage, current_run
 from .config import ROOT_DIR, Settings
 from .profiles import profile_paths
 
@@ -64,7 +65,7 @@ class MediaGenerator:
         except subprocess.CalledProcessError as exc:
             raise RuntimeError(f"{label} failed with exit code {exc.returncode}") from exc
 
-    def generate(self, text: str, examiner: dict | None = None) -> str | None:
+    def generate(self, text: str, examiner: dict | None = None, *, speech_only: bool = False) -> str | None:
         mode = self.settings.media_mode
         if mode == "none":
             return None
@@ -94,7 +95,11 @@ class MediaGenerator:
         media_id = sha256("\n".join(cache_parts).encode("utf-8")).hexdigest()[:24]
         audio_path = self.settings.media_dir / f"{media_id}.wav"
         video_path = self.settings.media_dir / f"{media_id}.mp4"
-        final_path = video_path if mode == "avatar" else audio_path
+        render_video = mode == "avatar" and not speech_only
+        final_path = video_path if render_video else audio_path
+        recorder = current_run()
+        if recorder:
+            recorder.add_metric("media_cache_hit", final_path.is_file() and final_path.stat().st_size > 0)
         if final_path.is_file() and final_path.stat().st_size:
             return f"/api/media/{final_path.name}"
 
@@ -103,46 +108,53 @@ class MediaGenerator:
                 return f"/api/media/{final_path.name}"
             self.settings.media_dir.mkdir(parents=True, exist_ok=True)
             self.numba_cache.mkdir(parents=True, exist_ok=True)
-            audio_path.unlink(missing_ok=True)
-            with analytics_stage("text_to_speech"):
-                self._run(
-                    [
-                        self.tts_python,
-                        str(self.tts_script),
-                        "--text",
-                        text,
-                        "--output",
-                        str(audio_path),
-                        "--reference-audio",
-                        str(reference_audio),
-                    ],
-                    self.tts_script.parent,
-                    "XTTS speech generation",
-                )
-            self._verify_output(audio_path, "XTTS speech generation")
-            if mode == "avatar":
-                video_path.unlink(missing_ok=True)
-                with analytics_stage("wav2lip"):
-                    self._run(
-                        [
-                            self.wav2lip_python,
-                            str(self.wav2lip_script),
-                            "--checkpoint_path",
-                            str(self.checkpoint),
-                            "--face",
-                            str(avatar),
-                            "--audio",
-                            str(audio_path),
-                            "--outfile",
-                            str(video_path),
-                            "--resize_factor",
-                            str(self.settings.wav2lip_resize_factor),
-                            "--pads", *self.wav2lip_pads,
-                            "--face_det_batch_size", os.environ.get("FACE_DET_BATCH_SIZE", "1"),
-                            "--wav2lip_batch_size", os.environ.get("WAV2LIP_BATCH_SIZE", "8"),
-                        ],
-                        self.wav2lip_dir,
-                        "Wav2Lip avatar generation",
-                    )
-                self._verify_output(video_path, "Wav2Lip avatar generation")
+            # Faculty preparation and live follow-ups run in different processes.
+            # Isolate Wav2Lip's temp/result.avi and expose only finished clips.
+            with TemporaryDirectory(dir=self.settings.media_dir) as directory:
+                work = Path(directory).resolve()
+                if not audio_path.is_file() or not audio_path.stat().st_size:
+                    staged_audio = work / audio_path.name
+                    with analytics_stage("text_to_speech"):
+                        self._run(
+                            [
+                                self.tts_python,
+                                str(self.tts_script),
+                                "--text",
+                                text,
+                                "--output",
+                                str(staged_audio),
+                                "--reference-audio",
+                                str(reference_audio),
+                            ],
+                            self.tts_script.parent,
+                            "XTTS speech generation",
+                        )
+                    self._verify_output(staged_audio, "XTTS speech generation")
+                    staged_audio.replace(audio_path)
+                if render_video:
+                    staged_video = work / video_path.name
+                    with analytics_stage("wav2lip"):
+                        self._run(
+                            [
+                                self.wav2lip_python,
+                                str(self.wav2lip_script),
+                                "--checkpoint_path",
+                                str(self.checkpoint),
+                                "--face",
+                                str(avatar),
+                                "--audio",
+                                str(audio_path),
+                                "--outfile",
+                                str(staged_video),
+                                "--resize_factor",
+                                str(self.settings.wav2lip_resize_factor),
+                                "--pads", *self.wav2lip_pads,
+                                "--face_det_batch_size", os.environ.get("FACE_DET_BATCH_SIZE", "1"),
+                                "--wav2lip_batch_size", os.environ.get("WAV2LIP_BATCH_SIZE", "8"),
+                            ],
+                            work,
+                            "Wav2Lip avatar generation",
+                        )
+                    self._verify_output(staged_video, "Wav2Lip avatar generation")
+                    staged_video.replace(final_path)
             return f"/api/media/{final_path.name}"

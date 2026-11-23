@@ -477,7 +477,7 @@ summary{cursor:pointer;color:var(--muted)}
             <button class="btn block" id="generateBtn" style="margin-top:18px">Generate Questions</button>
             <button class="btn secondary block" id="importQuestionsBtn" style="margin-top:10px">Import Premade Questions</button>
             <input id="questionFile" type="file" accept=".docx,.xlsx,.csv,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" hidden>
-            <p class="sub" style="margin-top:8px">DOCX supports paragraphs and tables. XLSX and CSV use Question, Key Points, and Follow-up columns.</p>
+            <p class="sub" style="margin-top:8px">DOCX supports paragraphs and tables. XLSX and CSV use a Question column with optional Key Points and Follow-up. To grade each question with your own rubric, use the <a href="/api/templates/question-rubric.xlsx" download>Excel rubric template</a>.</p>
           </div>
 
           <div id="status" class="status hidden" role="status" aria-live="polite"></div>
@@ -487,6 +487,19 @@ summary{cursor:pointer;color:var(--muted)}
             <div class="section-head">
               <div><h2><span class="stepchip">4</span>Review Questions</h2><p>Nothing reaches students until every question is approved and you publish. Edit anything.</p></div>
               <span class="badge purple" id="approvedCount"></span>
+            </div>
+            <div class="section">
+              <label for="questionRubricFile">Question rubrics (Excel)</label>
+              <p class="sub">Use one row per question. Copy its text from this draft and describe what earns Met, Partially Met, and Not Met. Save the draft or publish after reviewing the matches.</p>
+              <a href="/api/templates/question-rubric.xlsx" download>Download Excel template</a>
+              <input id="questionRubricFile" type="file" accept=".xlsx">
+            </div>
+            <div class="section">
+              <label for="metricFile">Exam-wide attainment metrics (CSV)</label>
+              <p class="sub">Upload one CSV row per metric. Each metric applies to every question alongside its key points. Publishing activates the uploaded rubric.</p>
+              <a id="metricTemplate" download="attainment-metrics.csv">Download example CSV</a>
+              <input id="metricFile" type="file" accept=".csv,text/csv">
+              <div id="metricPreview" aria-live="polite"></div>
             </div>
             <div id="questions"></div>
             <div class="review-foot">
@@ -665,7 +678,15 @@ const api = MOCK_MODE ? null : {
   importQuestions: (p, file) => { const fd = new FormData(); fd.append("course_id", p.course_id); fd.append("title", p.title); fd.append("seconds_per_question", p.seconds_per_question); fd.append("file", file); return call("/api/exams/import", { method: "POST", body: fd }); },
   regenerate: (eid, qid, p) => call(`/api/exams/${eid}/regenerate`, json("POST", { question_id: qid, ...p })),
   saveDraft: (eid, p) => call(`/api/exams/${eid}`, json("PUT", p)),
-  publish: (eid, p) => call(`/api/exams/${eid}/publish`, json("POST", p)),
+  publish: async (eid, payload) => {
+    const job = await call(`/api/exams/${eid}/publish?background=true`, json("POST", payload));
+    let result = job;
+    while (result.status === "preparing") {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      result = await call(`/api/exams/${eid}/publication/${job.job_id}`);
+    }
+    return result;
+  },
   transcripts: () => call("/api/transcripts?limit=50"),
   analyticsSummary: () => call("/api/analytics/summary"),
   analyticsRuns: () => call("/api/analytics/runs?limit=25"),
@@ -1087,7 +1108,62 @@ function settings() {
   };
 }
 
+$("metricTemplate").href = "data:text/csv;charset=utf-8," + encodeURIComponent(
+  "metric,met,partially_met,not_met\r\nJustification,Connects the conclusion to relevant evidence,Names evidence but does not explain the connection,Gives no relevant justification\r\n"
+);
+function showMetrics(metrics = []) {
+  $("metricFile").value = "";
+  $("metricPreview").innerHTML = metrics.map(m => `<details><summary>${esc(m.metric)}</summary>
+    <div>Met: ${esc(m.met)}</div><div>Partially met: ${esc(m.partially_met)}</div>
+    <div>Not met: ${esc(m.not_met)}</div></details>`).join("");
+}
+$("questionRubricFile").onchange = async event => {
+  const input = event.target, file = input.files[0], examId = state.b.examId;
+  if (!file || !examId) return;
+  if (MOCK_MODE) return showStatus("error", "Connect to the faculty server to upload question rubrics.");
+  setBusy(true);
+  try {
+    const data = new FormData();
+    const prompts = Object.fromEntries(state.b.questions.map(q => [q.id, q.question]));
+    data.append("file", file);
+    data.append("prompts", JSON.stringify(prompts));
+    const result = await call(`/api/exams/${encodeURIComponent(examId)}/question-rubrics/preview`, {method:"POST", body:data});
+    if (state.b.examId !== examId) return;
+    const ids = Object.keys(result.rubrics);
+    if (!ids.every(id => state.b.questions.some(q => q.id === id && q.question === prompts[id]))) {
+      throw new Error("A matched question changed during the upload. Upload the workbook again.");
+    }
+    for (const q of state.b.questions) {
+      if (Object.hasOwn(result.rubrics, q.id)) {
+        q.attainment_rubric = result.rubrics[q.id];
+        q.approved = false;
+      }
+    }
+    renderQuestions();
+    showStatus("success", `Matched ${plural(ids.length, "question")}. Review the criteria, then save the draft or publish.`);
+  } catch (e) { if (state.b.examId === examId) showStatus("error", esc(e.message)); }
+  finally { input.value = ""; setBusy(false); }
+};
+
+$("metricFile").onchange = async () => {
+  const file = $("metricFile").files[0], examId = state.b.examId;
+  if (!file || !examId) return;
+  if (MOCK_MODE) return showStatus("error", "Connect to the faculty server to upload attainment metrics.");
+  setBusy(true);
+  try {
+    const data = new FormData();
+    data.append("file", file);
+    const result = await call(`/api/exams/${encodeURIComponent(examId)}/attainment-metrics`, {method:"POST", body:data});
+    if (state.b.examId === examId) {
+      showMetrics(result.attainment_metrics);
+      showStatus("success", "Rubric saved to this draft. Publish to use it for grading.");
+    }
+  } catch (e) { if (state.b.examId === examId) showStatus("error", esc(e.message)); }
+  finally { $("metricFile").value = ""; setBusy(false); }
+};
+
 function resetBuilderState() {
+  showMetrics();
   state.b = { examId: null, status: null, questions: [], materials: [], courseId: null };
   $("questions").innerHTML = ""; $("step-4").classList.add("hidden"); hideStatus();
 }
@@ -1108,6 +1184,7 @@ async function openExam(examId) {
   try {
     const e = await API.openExam(examId), s = e.settings || {};
     resetBuilderState();
+    showMetrics(e.attainment_metrics);
     state.b.examId = e.exam_id; state.b.status = e.status; state.b.courseId = e.course_id;
     fillCourseSelect(e.course_id); $("courseSel").value = e.course_id;
     $("title").value = s.title || ""; $("numQ").value = s.num_questions || e.questions.length || 5;
@@ -1174,6 +1251,8 @@ function updateBuilderChrome() {
   });
   const canPublish = qs.length > 0 && approved === qs.length && !state.busy;
   $("publishBtn").disabled = $("publishTopBtn").disabled = !canPublish;
+  $("questionRubricFile").disabled = !state.b.examId || state.busy;
+  $("metricFile").disabled = !state.b.examId || state.busy;
   $("saveDraftBtn").disabled = !state.b.examId || state.busy;
   $("generateBtn").disabled = state.busy;
   $("importQuestionsBtn").disabled = state.busy;
@@ -1202,6 +1281,7 @@ $("generateBtn").onclick = async () => {
   showStatus("info", `<span class="spinner"></span>Llama 3 is writing ${plural(s.num_questions, "question")} from ${plural(s.material_ids.length, "document")}. On a CPU-only server this can take several minutes. Keep this tab open.`);
   try {
     const res = await API.generate(s);
+    showMetrics();
     state.b.examId = res.exam_id; state.b.status = "draft"; state.b.courseId = s.course_id;
     state.b.questions = res.questions.map(q => ({ ...q, approved: false }));
     $("step-4").classList.remove("hidden"); renderQuestions();
@@ -1229,6 +1309,7 @@ $("questionFile").onchange = async () => {
   showStatus("info", '<span class="spinner"></span>Reading premade questions from the uploaded file…');
   try {
     const res = await API.importQuestions(s, file);
+    showMetrics();
     state.b.examId = res.exam_id; state.b.status = "draft"; state.b.courseId = s.course_id;
     state.b.questions = res.questions.map(q => ({ ...q, approved: false }));
     $("title").value = res.title; $("numQ").value = res.question_count;
@@ -1256,6 +1337,10 @@ function renderQuestions() {
       </div>
       <label for="q${i}">Question (read aloud by the avatar)</label>
       <textarea id="q${i}" rows="2" data-field="question">${esc(q.question)}</textarea>
+      ${q.attainment_rubric ? `<details open><summary>Question rubric</summary>
+        <div><strong>Met</strong> · ${esc(q.attainment_rubric.met)}</div>
+        <div><strong>Partially met</strong> · ${esc(q.attainment_rubric.partial)}</div>
+        <div><strong>Not met</strong> · ${esc(q.attainment_rubric.not_met)}</div></details>` : ""}
       <label for="k${i}">Key points a strong answer covers (one per line, never shown to students)</label>
       <textarea id="k${i}" rows="3" data-field="key_points">${esc((q.key_points || []).join("\n"))}</textarea>
       ${q.follow_up !== undefined && q.follow_up !== null ? `<label for="f${i}">Follow-up probe</label><textarea id="f${i}" rows="1" data-field="follow_up">${esc(q.follow_up)}</textarea>` : ""}
@@ -1295,12 +1380,12 @@ $("saveDraftBtn").onclick = async () => {
 };
 async function publish() {
   if (!$("title").value.trim()) { $("title").focus(); return showStatus("error", "Give the exam a name before publishing."); }
-  setBusy(true); showStatus("info", '<span class="spinner"></span>Publishing…');
+  setBusy(true); showStatus("info", '<span class="spinner"></span>Preparing examiner clips before publishing…');
   try {
     const res = await API.publish(state.b.examId, examPayload());
     state.b.status = "published";
     showStatus("success", MOCK_MODE ? "Exam published (demo mode, nothing is saved)."
-      : `Exam published. Students can now take it. Saved to <code>${esc(res.path)}</code>.`);
+      : `Exam published. Students can now begin.`);
     toast("Exam published"); loadCourses();
   } catch (e) { showStatus("error", "Publish failed: " + esc(e.message)); }
   finally { setBusy(false); }

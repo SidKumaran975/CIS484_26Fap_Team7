@@ -81,9 +81,12 @@ class SessionStore:
                 (interaction_id,session_id,parent,parent,question_id,essential_text,prompt,number,''))
             return interaction_id
 
-    def question_media(self, session_id, path):
+    def question_media(self, session_id, path, interaction_id=None):
         with self._connection() as c:
-            c.execute('UPDATE INTERACTION SET ActualQuestionVid=? WHERE SessionID=? AND Evaluation IS NULL',(path,session_id))
+            if interaction_id is None:
+                c.execute('UPDATE INTERACTION SET ActualQuestionVid=? WHERE SessionID=? AND Evaluation IS NULL', (path, session_id))
+            else:
+                c.execute('UPDATE INTERACTION SET ActualQuestionVid=? WHERE SessionID=? AND InteractionID=?', (path, session_id, interaction_id))
 
     def timing_event(self, session_id, interaction_id, event, timestamp):
         column = {'question_start':'StartTime','question_end':'QuestionEndTime'}[event]
