@@ -1,180 +1,74 @@
-# CIS484 Capstone — Team 7
+# Settings and Accessibility
 
-For this Windows 11 / WSL2 installation, use `Start-Local.cmd` and see
-[LOCAL-SETUP.md](LOCAL-SETUP.md) for the local environment and upgrade record.
+A standalone accessibility component and preview for student and faculty portals. Includes color-blind friendly colors, adjustable text size, saved browser preferences, and keyboard-accessible settings.
 
-This repository contains a local AI oral-assessment pipeline:
+## Status
 
-1. A professor creates a course, uploads files or a folder, reviews generated questions, and publishes an exam in the faculty portal.
-   A professor may alternatively import premade questions from DOCX, XLSX, or CSV and review them in the same draft workflow.
-2. Uploaded files are preserved by course and embedded locally into a separate on-disk Qdrant index for that course.
-3. The browser records an answer and Faster Whisper transcribes it.
-4. Ollama retrieves evidence, evaluates the rubric, and creates a follow-up or
-   advances to the next preloaded question.
-5. XTTS and Wav2Lip can optionally speak each question through the avatar.
+The component has been tested in the isolated preview. It has **not** been integrated into the lab application. This folder contains no server credentials, student records, databases, or copies of the application source.
 
-## Repository layout
+The real applications have been identified as `faculty-portal/app.py` (port 8401) and `speech-to-text/app.py` (port 8400). Their source is still needed to prepare exact application changes. The separate `oral_exam_verify/templates/base.html` is not the confirmed template for either running portal.
 
-- `pipeline.py` orchestrates all three stages.
-- `text-to-speech-model/` contains the text-to-speech entry point.
-- `Wav2Lip/` contains the vendored Wav2Lip source code.
-- `speech-to-text/` contains the FastAPI server and browser interface.
-- `rag/` contains course ingestion, retrieval, evaluation, and session logic.
-- `course-materials/` is the professor-facing development folder.
-- `faculty-portal/` contains the faculty upload and question-generation UI
-  (port 8001). See `faculty-portal/README.md`.
-- `runtime/faculty-courses/` and `runtime/faculty-indexes/` hold ignored course uploads and per-course Qdrant data.
+## Run the preview
 
-For the portable Ubuntu/Docker deployment, follow
-[`deployment/CONTAINERS.md`](deployment/CONTAINERS.md).
+Requires Python 3; no additional packages.
 
-## Local-only files
-
-Generated recordings, transcripts, audio, video, Python environments, and
-downloaded model weights are excluded from Git. In particular, the Wav2Lip
-checkpoint files must be downloaded separately and placed at:
-
-```text
-Wav2Lip/checkpoints/wav2lip.pth
-Wav2Lip/face_detection/detection/sfd/s3fd.pth
+```sh
+python3 -m http.server 8420 --bind 127.0.0.1
 ```
 
-The text-to-speech stage also expects a local reference recording at
-`text-to-speech-model/Sid.wav`. Do not commit recordings that contain private
-voice or assessment data. The private examiner image `BabAvatar.png` must also
-be supplied locally and must not be committed.
+Open http://127.0.0.1:8420. Use the preview selector to switch between sample student and faculty views. Stop the server with Ctrl+C.
 
-## Running locally on macOS
+## Files
 
-The AI examiner video is the default question-delivery mode. Faster Whisper,
-XTTS, and Wav2Lip all run locally; CUDA is optional on macOS. Install Ollama and
-FFmpeg, create a local Python environment, and install the application
-dependencies:
+| File | Purpose |
+| --- | --- |
+| `accessibility.js` | Shared settings dialog, persistence and focus handling |
+| `accessibility.css` | Theme tokens, text-size settings, focus and dialog styles |
+| `index.html` | Isolated student/faculty demonstration |
+| `demo.js` | Sample view and interaction behavior |
+| `demo.css` | Preview-only layout |
+| `INTEGRATION.md` | Installation examples, acceptance checklist and test results |
 
-```bash
-brew install ollama ffmpeg
-brew services start ollama
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r deployment/requirements-stt.txt
-python -m pip install torch torchaudio torchvision
-python -m pip install -r deployment/requirements-tts.txt
-python -m pip install -r deployment/requirements-wav2lip.txt
+Only the two `accessibility.*` files are reusable application assets. The demo files do not replace any existing portal pages.
+
+## Features
+
+- Settings and Accessibility navigation button with a labeled modal dialog.
+- Standard and color-blind friendly blue/orange palettes.
+- 100%, 112%, 125%, 150% and 200% text sizes.
+- Browser-local preferences, with synchronization between tabs on the same origin.
+- Visible keyboard focus, native form controls, Escape to close, Tab wrapping and focus restoration.
+- Skip-to-main-content pattern in the demo.
+
+## Integration limits
+
+Read [INTEGRATION.md](INTEGRATION.md) before adding the component to the actual applications. Existing page colors must be mapped to the supplied variables, pixel-based fonts must be adapted, and all real controls require keyboard testing. Adding these files alone does not establish full-site accessibility or WCAG conformance.
+
+The student and faculty portals use different ports and therefore have separate browser storage. Preferences are saved separately per portal unless additional synchronization is implemented. No account-level preference storage is included.
+
+## Validation
+
+Run syntax checks with Node.js, if installed:
+
+```sh
+node --check accessibility.js
+node --check demo.js
 ```
 
-Pull the local question-generation, evaluation, and embedding models, then start both the faculty and student services:
+Previous browser checks passed for keyboard opening, radio-arrow selection, 200% text, reload persistence, reset, Escape focus restoration, and Tab/Shift+Tab wrapping. See the integration guide for remaining screen-reader, mobile, and real-portal checks.
 
-```bash
-ollama pull qwen2.5:7b
-ollama pull nomic-embed-text
-ollama pull llama3
-python pipeline.py
+## Add to an existing GitHub project
+
+Create a feature branch in your existing project, then copy this folder into it as `accessibility-preview/`. From that repository:
+
+```sh
+git switch -c feature/settings-accessibility
+git add accessibility-preview/
+git diff --cached --stat
+git commit -m "Add standalone settings and accessibility component"
+git push -u origin feature/settings-accessibility
 ```
 
-When local `.venv-tts` and `.venv-wav2lip` environments exist, `pipeline.py`
-selects them automatically for XTTS and Wav2Lip. `MAIN_PYTHON`,
-`WAV2LIP_PYTHON`, and `STT_PYTHON` remain available as explicit overrides.
+These commands upload the standalone component for review; they do not integrate it into the live application. Use the repository's usual pull request process. If the named branch already exists, switch to it instead of creating it again.
 
-Create the first faculty account with `faculty-portal/manage_users.py`, then open `http://127.0.0.1:8001/login`. Students sign in on the same page and are redirected to the assessment interface on port 8000.
-
-### Sprint 1 avatar behavior
-
-The Sprint 1 XTTS voice clone and Wav2Lip examiner are connected to every
-assessment turn. Avatar mode is now the default, so launch normally:
-
-```bash
-python pipeline.py
-```
-
-Avatar mode expects the private/local assets below. They are intentionally
-ignored by Git and are already present on the current development Mac:
-
-```text
-BabAvatar.png
-text-to-speech-model/Sid.wav
-Wav2Lip/checkpoints/wav2lip.pth
-Wav2Lip/face_detection/detection/sfd/s3fd.pth
-```
-
-Every preloaded question and generated follow-up must return an examiner MP4;
-the student cannot begin recording until that video finishes. The page attempts
-to play each new video automatically and provides a replay button when browser
-autoplay rules require a click. Generated media is cached by question and asset
-version in `runtime/media`, so repeated questions do not need to be rendered
-again. On a Mac CPU, a new dynamic follow-up can take tens of seconds to render;
-the NVIDIA server should be substantially faster. `MEDIA_MODE=none` remains an
-explicit developer diagnostic override, but it is not the normal assessment
-path.
-
-## Orchestration
-
-The application does not use LangChain. A small project-owned Python service
-layer performs the orchestration directly:
-
-1. FastAPI receives the recording and Faster Whisper transcribes it.
-2. `AssessmentEngine` loads the current question and session state.
-3. `CourseIndex` embeds the question and response through Ollama and searches
-   the embedded Qdrant index.
-4. `Evaluator` sends the rubric, response, and retrieved evidence to the local
-   Qwen model and validates its structured result with Pydantic.
-5. Deterministic Python rules decide whether to follow up or advance.
-6. SQLite records the turn and progress.
-7. In avatar mode, XTTS speaks the selected question using the reference voice,
-   Wav2Lip animates `BabAvatar.png`, and the browser plays the generated MP4.
-
-This keeps the offline path small, inspectable, and independent of a framework
-whose APIs may change. LangChain could be added later, but it is not necessary
-for this workflow.
-
-## Local analytics
-
-The faculty portal includes an Analytics screen. A run is recorded for course indexing, question generation, assessment-session starts, and student-answer turns. The dashboard reports:
-
-- total latency plus per-stage timing for transcription, retrieval, model
-  evaluation, XTTS, and Wav2Lip;
-- process CPU time and peak resident memory;
-- Ollama prompt/input tokens and generated/output tokens;
-- model load, prompt-evaluation, and generation timings when Ollama returns
-  them;
-- run success/failure, retrieved passage counts, and non-content operational
-  measurements;
-- estimated watt-hours per run and in aggregate.
-
-Analytics are stored in `runtime/analytics.sqlite3`, which is ignored by Git.
-The analytics tables do not duplicate student transcript text. Electricity on
-macOS is estimated using `ANALYTICS_BASE_WATTS` (30 W by default). On an NVIDIA
-server, GPU draw is sampled using `nvidia-smi` and added to that base estimate.
-For defensible energy reporting, calibrate the base value using an external wall
-meter; the built-in figure is not a utility-grade measurement.
-
-## Offline, locally hosted stack
-
-No cloud model API is used. After the packages and model files have been
-downloaded during setup, the application can run without internet access:
-
-- Ollama runs the local evaluation and embedding models.
-- Qwen2.5 7B is Apache-2.0 licensed and performs rubric evaluation.
-- Nomic Embed Text is Apache-2.0 licensed and creates document embeddings.
-- Qdrant is Apache-2.0 licensed and runs as an embedded on-disk vector store.
-- Faster Whisper performs local transcription.
-- XTTS and Wav2Lip provide optional local question media.
-
-The included Wav2Lip project limits its pretrained model and training-data use
-to research, academic, and personal purposes. This capstone use fits that scope,
-but the avatar component would need a separate licensing review before any
-commercial deployment.
-
-## Hartman 2011 Ubuntu server
-
-The production-ready server configuration is maintained on the
-`codex/ubuntu-server-deployment` branch so the existing `main` version remains
-unchanged. Server installation, GPU configuration, Nginx, HTTPS, and systemd
-instructions are in [`deployment/README.md`](deployment/README.md).
-
-
-### Unified database
-
-The oral-assessment application now uses one SQLite database selected by
-`APP_DB_PATH`, with the ERD entities and compatibility views for existing APIs.
-See [DATABASE-SCHEMA.md](DATABASE-SCHEMA.md) for migration, storage, and rollback.
+Alternatively, upload this folder's contents to a new GitHub repository using **Add file > Upload files**. No remote repository or publication was created by preparing this package.
