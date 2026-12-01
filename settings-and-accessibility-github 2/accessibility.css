@@ -1,0 +1,43 @@
+/* Shared theme tokens: map existing page colors to these when integrating. */
+:root {
+  --a11y-bg:#f6f7fb; --a11y-surface:#fff; --a11y-text:#202635;
+  --a11y-muted:#515b6e; --a11y-accent:#483071; --a11y-on-accent:#fff;
+  --a11y-border:#747b88; --a11y-success:#20613f; --a11y-warning:#804100;
+  --a11y-focus:#222; --a11y-focus-halo:#fff;
+}
+html[data-a11y-color="colorblind"] {
+  --a11y-bg:#f3f6fa; --a11y-surface:#fff; --a11y-text:#172b3e;
+  --a11y-muted:#46586c; --a11y-accent:#005a9c; --a11y-on-accent:#fff;
+  --a11y-border:#65798c; --a11y-success:#005a9c; --a11y-warning:#934600;
+}
+html[data-a11y-size="100"] {font-size:100%}
+html[data-a11y-size="112"] {font-size:112%}
+html[data-a11y-size="125"] {font-size:125%}
+html[data-a11y-size="150"] {font-size:150%}
+html[data-a11y-size="200"] {font-size:200%}
+/* Visible on every keyboard-focusable control, including existing page controls. */
+:focus-visible {outline:3px solid var(--a11y-focus)!important;outline-offset:4px!important;box-shadow:0 0 0 7px var(--a11y-focus-halo)!important}
+:where(button,input,select,textarea) {font:inherit}
+.a11y-skip {position:fixed;top:1rem;left:1rem;transform:translateY(-200%);z-index:10000;background:var(--a11y-surface);color:var(--a11y-text);padding:.75rem 1rem;border:2px solid var(--a11y-accent)}
+.a11y-skip:focus {transform:translateY(0)}
+.a11y-dialog {width:min(36rem,calc(100vw - 2rem));max-height:85dvh;overflow:auto;overscroll-behavior:contain;border:1px solid var(--a11y-border);border-radius:1rem;padding:1.5rem;color:var(--a11y-text);background:var(--a11y-surface);font:1rem/1.6 system-ui,sans-serif;box-sizing:border-box}
+.a11y-dialog::backdrop {background:#15213599}
+.a11y-dialog * {box-sizing:border-box}
+.a11y-dialog h2 {font-size:1.5rem;line-height:1.3;margin:0}
+.a11y-dialog h3 {font-size:1.05rem;margin:0 0 .5rem}
+.a11y-heading {display:flex;align-items:flex-start;justify-content:space-between;gap:1rem}
+.a11y-dialog button {cursor:pointer;padding:.6rem .85rem;border:1px solid var(--a11y-border);border-radius:.4rem;background:var(--a11y-surface);color:var(--a11y-text);min-height:2.75rem;white-space:normal}
+.a11y-dialog fieldset {margin:1.5rem 0;padding:1rem;border:1px solid var(--a11y-border);border-radius:.5rem;min-width:0}
+.a11y-dialog legend,.a11y-size-label {font-weight:700}
+.a11y-dialog fieldset label {display:flex;align-items:baseline;gap:.6rem;padding:.5rem 0;cursor:pointer}
+.a11y-dialog input {accent-color:var(--a11y-accent);flex-shrink:0}
+.a11y-dialog select {display:block;margin:.5rem 0 1.5rem;width:100%;padding:.7rem 2rem .7rem .7rem;border:1px solid var(--a11y-border);border-radius:.4rem;background:var(--a11y-surface);color:var(--a11y-text)}
+.a11y-help {font-size:.875rem;color:var(--a11y-muted)}
+.a11y-keyboard {border-left:4px solid var(--a11y-accent);padding-left:1rem}
+.a11y-keyboard p {margin:0}
+.a11y-dialog kbd {font-family:inherit;font-size:.9em;font-weight:650}
+.a11y-actions {display:flex;flex-wrap:wrap;justify-content:space-between;gap:1rem;margin-top:1.5rem}
+.a11y-actions [data-a11y-close] {background:var(--a11y-accent);color:var(--a11y-on-accent);border-color:var(--a11y-accent)}
+#a11y-save-status {font-size:.875rem;min-height:1.6em}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
+@media(forced-colors:active){:focus-visible{outline:3px solid Highlight!important}.a11y-dialog button{border:1px solid ButtonText}}
