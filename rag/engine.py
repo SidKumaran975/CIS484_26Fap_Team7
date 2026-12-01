@@ -21,6 +21,7 @@ class AssessmentEngine:
         self.index = CourseIndex(settings.vector_db_path, settings.embed_model)
         self.evaluator = Evaluator(settings.evaluation_model)
         self.sessions = SessionStore(settings.session_db_path)
+        self.progress_callback = lambda stage: None
 
     def close(self) -> None:
         self.index.close()
@@ -144,6 +145,7 @@ class AssessmentEngine:
             completed = False
             next_question_id = question.id
             next_number = question_index + 1
+            self.progress_callback("Preparing your follow-up question…")
             next_prompt = evaluation.suggested_follow_up.strip()
             if not wording_key(next_prompt) or wording_key(next_prompt) in {wording_key(x["question"]) for x in exchanges}:
                 with analytics_stage("follow_up_generation"):

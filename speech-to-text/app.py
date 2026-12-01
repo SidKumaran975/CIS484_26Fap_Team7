@@ -238,6 +238,16 @@ def start_session(body: StartSessionRequest, background_tasks: BackgroundTasks, 
             engine.close()
 
 
+ANSWER_PROGRESS = {}
+
+
+@app.get("/api/answers/progress/{session_id}/{interaction_id}")
+def answer_progress(session_id: str, interaction_id: str, user: dict = Depends(require_portal_student)):
+    # The key includes the authenticated student. No transcripts or grading data are exposed.
+    job = ANSWER_PROGRESS.get((user["id"], session_id, interaction_id))
+    return {"stage": job["stage"] if job else None}
+
+
 @app.post("/api/answers")
 async def submit_answer(
     background_tasks: BackgroundTasks,
@@ -259,6 +269,8 @@ async def submit_answer(
     if not payload:
         raise HTTPException(status_code=400, detail="Audio recording is empty")
 
+    progress_key = (user["id"], session_id, interaction_id)
+    progress = None
     try:
         engine = None
         with app.state.analytics.run(
@@ -277,6 +289,13 @@ async def submit_answer(
                 status = c.execute('SELECT SessionStatus FROM "SESSION" WHERE SessionID=?',(session_id,)).fetchone()
                 if not full or full[0] != 'recording' or status[0] != 'active':
                     raise ValueError('Full session recording must be active before answering')
+            if progress_key in ANSWER_PROGRESS:
+                raise HTTPException(409, "This answer is already being processed.")
+            progress = {"stage": "Transcribing your answer…"}
+            ANSWER_PROGRESS[progress_key] = progress
+            def update_stage(stage):
+                progress["stage"] = stage
+            engine.progress_callback = update_stage
             audio_format = content_type.split(';')[0].strip().lower()
             suffix = {'audio/webm':'.webm','audio/ogg':'.ogg','audio/wav':'.wav',
                       'audio/x-wav':'.wav','audio/mpeg':'.mp3','audio/mp4':'.m4a',
@@ -289,6 +308,7 @@ async def submit_answer(
                 )
             run.add_metric("transcript_words", len(transcript.split()))
             with run.stage("assessment_engine"):
+                update_stage("Evaluating your answer…")
                 run.add_metric("exam_id", engine.exam_id)
                 run.add_metric("course_id", engine.assessment.course_id)
                 response = await run_in_threadpool(
@@ -297,6 +317,8 @@ async def submit_answer(
                 )
             run.set_context(question_id=response["question_id"])
             with run.stage("examiner_media"):
+                if not response["completed"]:
+                    update_stage("Preparing your follow-up question…" if response["action"] in {"probe", "clarify", "deepen"} else "Preparing the next question…")
                 if (not response["completed"] and response["action"] in {"probe", "clarify", "deepen"}
                         and app.state.settings.media_mode == "avatar"
                         and os.environ.get("FOLLOW_UP_PLAYBACK", "audio_first") == "audio_first"):
@@ -311,6 +333,8 @@ async def submit_answer(
                     )
                     retain_question_video(response, engine.sessions)
             return response
+    except HTTPException:
+        raise
     except KeyError as exc:
         raise HTTPException(
             status_code=404, detail="Assessment session not found"
@@ -322,6 +346,8 @@ async def submit_answer(
     except Exception as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     finally:
+        if progress is not None and ANSWER_PROGRESS.get(progress_key) is progress:
+            ANSWER_PROGRESS.pop(progress_key, None)
         if engine is not None:
             await run_in_threadpool(engine.close)
 
