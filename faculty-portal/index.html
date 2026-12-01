@@ -464,7 +464,7 @@ summary{cursor:pointer;color:var(--muted)}
             <button class="btn block" id="generateBtn" style="margin-top:18px">Generate Questions</button>
             <button class="btn secondary block" id="importQuestionsBtn" style="margin-top:10px">Import Premade Questions</button>
             <input id="questionFile" type="file" accept=".docx,.xlsx,.csv,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" hidden>
-            <p class="sub" style="margin-top:8px">DOCX supports paragraphs and tables. XLSX and CSV use a Question column with optional Key Points and Follow-up. To grade each question with your own rubric, use the <a href="/api/templates/question-rubric.xlsx" download>Excel rubric template</a>.</p>
+            <p class="sub" style="margin-top:8px">DOCX supports numbered or question-mark paragraphs and tables. XLSX and CSV use a Question column with optional Key Points. To define Met, Partially Met and Not Met, use the <a href="/api/templates/question-rubric.xlsx" download>Excel rubric template</a> or <a href="/api/templates/question-rubric.docx" download>Word rubric template</a>.</p>
           </div>
 
           <div id="status" class="status hidden" role="status" aria-live="polite"></div>
@@ -477,10 +477,10 @@ summary{cursor:pointer;color:var(--muted)}
             </div>
             <div class="section">
               <label for="csvQuestionRubric">Question criteria (CSV)</label><input id="csvQuestionRubric" type="file" accept=".csv"><a download="question-criteria.csv" href="data:text/csv;charset=utf-8,Question%20Number%2CCriterion%2CMet%2CPartial%2CAccepted%20Variations%0A">Download CSV template</a><p class="sub">One row per criterion; question numbers match the current draft.</p>
-               <label for="questionRubricFile">Question rubrics (Excel)</label>
+               <label for="questionRubricFile">Question rubrics (Word or Excel)</label>
               <p class="sub">Use one row per question. Copy its text from this draft and describe what earns Met, Partially Met, and Not Met. Save the draft or publish after reviewing the matches.</p>
-              <a href="/api/templates/question-rubric.xlsx" download>Download Excel template</a>
-              <input id="questionRubricFile" type="file" accept=".xlsx">
+              <a href="/api/templates/question-rubric.xlsx" download>Download Excel template</a> · <a href="/api/templates/question-rubric.docx" download>Download Word template</a>
+              <input id="questionRubricFile" type="file" accept=".xlsx,.docx">
             </div>
             <div class="section">
               <label for="metricFile">Exam-wide attainment metrics (CSV)</label>
@@ -1133,7 +1133,7 @@ $("questionRubricFile").onchange = async event => {
     if (state.b.examId !== examId) return;
     const ids = Object.keys(result.rubrics);
     if (!ids.every(id => state.b.questions.some(q => q.id === id && q.question === prompts[id]))) {
-      throw new Error("A matched question changed during the upload. Upload the workbook again.");
+      throw new Error("A matched question changed during the upload. Upload the rubric file again.");
     }
     for (const q of state.b.questions) {
       if (Object.hasOwn(result.rubrics, q.id)) {
@@ -1377,14 +1377,11 @@ $("saveDraftBtn").onclick = async () => {
 };
 async function publish() {
   if (!$("title").value.trim()) { $("title").focus(); return showStatus("error", "Give the exam a name before publishing."); }
-  setBusy(true); showStatus("info", '<span class="spinner"></span>Rewording essential questions and preparing examiner audio/video before publishing…');
+  setBusy(true); $("publishTopBtn").textContent = $("publishBtn").textContent = "Preparing…";
+  showStatus("info", '<span class="spinner"></span>Preparing exam for publication…');
   try {
     const res = await API.publish(state.b.examId, examPayload(), p => {
-      const total = Number(p.total) || state.b.questions.length;
-      const completed = Number(p.completed) || 0;
-      const message = `${completed} of ${total} questions prepared. ${p.stage || "Preparing examiner clips."}`;
-      showStatus("info", `<span class="spinner"></span>${esc(message)}<br><progress max="${Math.max(1,total)}" value="${completed}" aria-label="Exam preparation progress"></progress><p class="sub">Publication completes after all clips are prepared. Keep this tab open.</p>`);
-      $("publishTopBtn").textContent = $("publishBtn").textContent = `Preparing ${completed}/${total}…`;
+      showStatus("info", `<span class="spinner"></span>${esc(p.stage || "Preparing examiner clips.")}<p class="sub">Publication completes after all required clips are prepared. Keep this tab open.</p>`);
     });
     if (!res.ok) throw new Error("Publication did not complete.");
     state.b.status = "published";

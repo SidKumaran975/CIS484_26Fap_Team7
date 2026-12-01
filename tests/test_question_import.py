@@ -64,6 +64,27 @@ class QuestionImportTests(unittest.TestCase):
         self.assertEqual(questions[0]["key_points"], ["all-or-nothing", "rollback on failure"])
         self.assertEqual(questions[1]["follow_up"], "What does the certificate prove?")
 
+    def test_word_paragraph_ratings(self):
+        data = document_bytes(lambda doc: [doc.add_paragraph(s) for s in (
+            "1. Explain atomicity.", "Met: All operations commit or none do.",
+            "Partially Met: Mentions rollback.", "Not Met: Incorrect explanation.")])
+        q = parse_question_docx(data, "rubric.docx")[0]
+        self.assertEqual(q["attainment_rubric"]["partial"], "Mentions rollback.")
+        self.assertEqual(q["question"], "Explain atomicity.")
+
+    def test_word_template_round_trip(self):
+        from rag.question_import import question_rubric_docx_template
+        rows = parse_question_docx(question_rubric_docx_template(), "question-rubric.docx")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(set(rows[0]["attainment_rubric"]), {"met", "partial", "not_met"})
+        self.assertEqual(len(match_question_rubrics(rows, {"q1": rows[0]["question"], "q2": rows[1]["question"]})), 2)
+
+    def test_word_incomplete_rubric_rejected(self):
+        data = document_bytes(lambda doc: [doc.add_paragraph(s) for s in (
+            "1. Explain atomicity.", "Met: All operations commit or none do.", "Not Met: Incorrect.")])
+        with self.assertRaisesRegex(ValueError, "Partially Met"):
+            parse_question_docx(data, "rubric.docx")
+
     def test_rejects_wrong_extension_and_empty_document(self):
         data = document_bytes(lambda document: document.add_paragraph("Course notes only."))
         with self.assertRaisesRegex(ValueError, "DOCX|docx"):

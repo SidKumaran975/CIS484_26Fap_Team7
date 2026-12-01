@@ -41,7 +41,7 @@ from typing import Optional
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 import auth
@@ -60,7 +60,7 @@ from rag.rubric import ExamCriterion, parse_rubric_csv
 from rag.media import MediaGenerator
 from rag.index import CourseIndex
 from rag.profiles import profile_paths, save_profile
-from rag.question_import import match_question_rubrics, parse_question_file, parse_question_xlsx
+from rag.question_import import match_question_rubrics, parse_question_file, question_rubric_docx_template
 from rag.sessions import SessionStore
 from rag.database import database_path, initialize_database, connect, update_existing_questions, save_avatar, save_publication, read_publication
 
@@ -855,19 +855,28 @@ def question_rubric_template():
     return FileResponse(BASE_DIR / "question-rubric.xlsx", filename="question-rubric.xlsx")
 
 
+@app.get("/api/templates/question-rubric.docx", dependencies=[Depends(require_faculty)])
+def question_rubric_word_template():
+    return Response(content=question_rubric_docx_template(),
+                    media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": 'attachment; filename="question-rubric.docx"'})
+
+
 @app.post("/api/exams/{exam_id}/question-rubrics/preview")
 async def preview_question_rubrics(exam_id: str, prompts: str = Form(...),
                                    file: UploadFile = File(...), user: dict = Depends(require_faculty)):
     get_exam_row(exam_id, user)
+    if Path(file.filename or "").suffix.lower() not in {".docx", ".xlsx"}:
+        raise HTTPException(415, "Upload a Word or Excel question rubric.")
     data = await file.read(MAX_UPLOAD_MB * 1024 * 1024 + 1)
     if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
-        raise HTTPException(413, f"Question workbooks must be under {MAX_UPLOAD_MB} MB.")
+        raise HTTPException(413, f"Question rubric files must be under {MAX_UPLOAD_MB} MB.")
     try:
         draft_prompts = TypeAdapter(dict[str, str]).validate_json(prompts)
     except ValidationError as exc:
         raise HTTPException(400, "The draft question list could not be read. Reopen the exam and try again.") from exc
     try:
-        rows = await run_in_threadpool(parse_question_xlsx, data, file.filename or "")
+        rows = await run_in_threadpool(parse_question_file, data, file.filename or "")
         return {"rubrics": match_question_rubrics(rows, draft_prompts)}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc

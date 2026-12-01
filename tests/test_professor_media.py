@@ -146,6 +146,21 @@ class ProfessorMediaTests(unittest.TestCase):
         self.renderer.assert_not_called()
         saved = faculty.get(f"/api/exams/{eid}").json()
         payload["questions"][1]["question"] = "Explain DNS"
+        self.reworder.reset_mock()
+        self.renderer.reset_mock()
+        job_sizes = []
+        def inspect_batch(command, cwd, label, **kwargs):
+            jobs = json.loads(Path(command[command.index("--jobs-json") + 1]).read_text())
+            job_sizes.append(len(jobs))
+            render(command, cwd, label, **kwargs)
+        self.renderer.side_effect = inspect_batch
+        self.assertEqual(faculty.post(f"/api/exams/{eid}/publish", json=payload).status_code, 200)
+        self.reworder.assert_called_once_with("Explain DNS", [])
+        self.assertEqual(job_sizes, [1, 1])
+        updated = faculty.get(f"/api/exams/{eid}").json()
+        self.assertEqual(updated["questions"][0]["prepared_media_url"], saved["questions"][0]["prepared_media_url"])
+        saved = updated
+        payload["questions"][1]["question"] = "Explain DHCP"
         self.renderer.side_effect = RuntimeError("Failed to render")
         self.assertEqual(faculty.post(f"/api/exams/{eid}/publish", json=payload).status_code, 503)
         self.assertEqual(faculty.get(f"/api/exams/{eid}").json(), saved)
