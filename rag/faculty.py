@@ -78,8 +78,12 @@ def list_published_exams() -> list[dict]:
         rows = connection.execute(
             """SELECT e.id AS exam_id, e.title, e.published_at,
                       co.code AS course, co.name AS course_name, co.term,
-                      json_extract(e.settings, '$.seconds_per_question') AS seconds_per_question
+                      CASE WHEN publication.ExamID IS NOT NULL
+                           THEN json_extract(publication.PayloadJSON, '$.seconds_per_question')
+                           ELSE json_extract(e.settings, '$.seconds_per_question')
+                      END AS seconds_per_question
                FROM exams e JOIN courses co ON co.id=e.course_id
+               LEFT JOIN EXAM_PUBLICATION publication ON publication.ExamID=e.id
                WHERE e.status='published' ORDER BY e.published_at DESC"""
         ).fetchall()
     exams = [dict(row) for row in rows]

@@ -45,6 +45,15 @@ class StudentTimeboxTests(unittest.TestCase):
         exams = {e["exam_id"]: e for e in faculty.list_published_exams()}
         self.assertEqual(exams["exam_b"]["seconds_per_question"], 180)
 
+    def test_unpublished_draft_does_not_change_live_time_limit(self):
+        with connect(self.path) as c:
+            c.execute("INSERT INTO EXAM_PUBLICATION (ExamID, PublishedAt, PayloadJSON) VALUES (?, ?, ?)",
+                      ("exam_a", NOW, '{"seconds_per_question": 120}'))
+            c.execute("UPDATE EXAM SET SettingsJSON=? WHERE ExamID=?",
+                      ('{"seconds_per_question": 300}', "exam_a"))
+        exams = {e["exam_id"]: e for e in faculty.list_published_exams()}
+        self.assertEqual(exams["exam_a"]["seconds_per_question"], 120)
+
     def test_draft_exams_are_still_hidden(self):
         exams = [e["exam_id"] for e in faculty.list_published_exams()]
         self.assertEqual(exams, ["exam_a", "exam_b"])
