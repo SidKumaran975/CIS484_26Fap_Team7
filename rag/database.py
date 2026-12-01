@@ -309,6 +309,20 @@ def save_avatar(c, user_id: int, version: str, updated_at: str) -> None:
       (user_id,str(photo),str(voice),version,updated_at))
 
 
+def update_existing_questions(connection, exam_id: str, questions_json: str) -> None:
+    # In some migrated databases the exams view's upsert reuses old QUEST_ESS
+    # values on conflict. Keep edits on the existing question IDs so that
+    # reopening a draft returns the same questions that the professor saved.
+    connection.execute("""
+        UPDATE QUEST_ESS AS q
+        SET QuestionData=item.value, QuestionText=coalesce(json_extract(item.value, '$.question'), json_extract(item.value, '$.prompt'), ''),
+            SequenceNumber=item.key
+        FROM json_each(?) AS item
+        WHERE q.ExamID=? AND q.ExternalQuestionID=json_extract(item.value, '$.id')
+          AND (q.QuestionData<>item.value OR q.SequenceNumber<>item.key)
+    """, (questions_json, exam_id))
+
+
 def save_publication(c, exam: dict) -> None:
     import json
     c.execute('''INSERT INTO EXAM_PUBLICATION VALUES(?,?,?) ON CONFLICT(ExamID)
@@ -323,6 +337,9 @@ def read_publication(c, exam_id: str) -> dict:
     if row is None:
         raise KeyError(exam_id)
     exam = json.loads(row[0])
+    # Prepared clips use the voice and face selected when the exam was published.
+    if exam.get('prepared_media_mode') in {'audio', 'avatar'}:
+        return exam
     avatar = c.execute('SELECT UserID,MediaVersion FROM AVATAR WHERE UserID=?',
                        (exam.get('professor_id'),)).fetchone()
     if 'professor_id' in exam or 'examiner' in exam:

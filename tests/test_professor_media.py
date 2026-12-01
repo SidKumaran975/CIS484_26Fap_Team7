@@ -18,6 +18,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from PIL import Image
 from docx import Document
+from openpyxl import Workbook
 
 from rag.config import Settings
 from rag.media import MediaGenerator
@@ -80,6 +81,148 @@ class ProfessorMediaTests(unittest.TestCase):
         cls.environment.stop()
         sys.path.remove(str(ROOT / "faculty-portal"))
         cls.temp.cleanup()
+
+    def setUp(self):
+        # Exercise real preparation/cache logic without loading the neural models.
+        generator = MediaGenerator(Settings(media_mode="avatar", media_dir=self.root / "publish-media"))
+        generator.avatar = self.root / "publish-avatar.png"
+        generator.avatar.write_bytes(photo())
+        media_patch = patch.object(self.portal, "PUBLISH_MEDIA", generator)
+        media_patch.start()
+        self.addCleanup(media_patch.stop)
+        def render(command, cwd, label):
+            flag = "--outfile" if "--outfile" in command else "--output"
+            Path(command[command.index(flag) + 1]).write_bytes(b"prepared")
+        render_patch = patch.object(generator, "_run", side_effect=render)
+        self.renderer = render_patch.start()
+        self.addCleanup(render_patch.stop)
+
+    def test_background_publication_waits_for_all_fixed_clips(self):
+        faculty = self.client("prof_a")
+        eid = "exam_123456789a"
+        payload = self.seed_exam(faculty, eid)
+        payload["questions"].append({"id": "q2", "question": "Explain UDP"})
+        completed = threading.Event()
+        entered = threading.Event()
+        render = self.renderer.side_effect
+        def paused(*args):
+            entered.set()
+            if not completed.wait(5):
+                raise RuntimeError("Timed out waiting for test release")
+            render(*args)
+        self.renderer.side_effect = paused
+        try:
+            job = faculty.post(f"/api/exams/{eid}/publish?background=true", json=payload).json()
+            self.assertTrue(entered.wait(3))
+            status = f"/api/exams/{eid}/publication/{job['job_id']}"
+            self.assertEqual(faculty.get(status).json()["status"], "preparing")
+            self.assertEqual(faculty.get(f"/api/exams/{eid}").status_code, 404)
+        finally:
+            completed.set()
+        self.portal.PUBLISH_JOBS[eid][1].result(timeout=5)
+        self.assertTrue(faculty.get(status).json()["ok"])
+        saved = faculty.get(f"/api/exams/{eid}").json()
+        self.renderer.reset_mock()
+        for q in saved["questions"]:
+            self.portal.PUBLISH_MEDIA.generate(q["question"], saved.get("examiner"))
+        self.renderer.assert_not_called()
+        payload["questions"][1]["question"] = "Explain DNS"
+        self.renderer.side_effect = RuntimeError("Failed to render")
+        self.assertEqual(faculty.post(f"/api/exams/{eid}/publish", json=payload).status_code, 503)
+        self.assertEqual(faculty.get(f"/api/exams/{eid}").json(), saved)
+
+    def test_attainment_upload_publication_and_report(self):
+        from rag.faculty import assessment_from_exam
+        from rag.report import build_attainment_report
+        faculty, student = self.client("prof_a"), self.client("student")
+        eid = "exam_123456abcd"
+        payload = self.seed_exam(faculty, eid)
+        path = f"/api/exams/{eid}"
+        headers = b"metric,met,partially_met,not_met\n"
+        def upload(client, body):
+            return client.post(path + "/attainment-metrics", files={"file": ("rubric.csv", headers + body, "text/csv")})
+
+        row = b'Justification,"Explains why, using evidence",Names evidence only,No explanation\n'
+        self.assertEqual(upload(student, row).status_code, 403)
+        self.assertEqual(upload(self.client("prof_b"), row).status_code, 404)
+        original = upload(faculty, row).json()["attainment_metrics"]
+        self.assertEqual(upload(faculty, b"Missing criteria,,,").status_code, 400)
+        self.assertEqual(faculty.get(path + "/edit").json()["attainment_metrics"], original)
+        self.assertEqual(faculty.post(path + "/publish", json=payload).status_code, 200)
+        published = faculty.get(path).json()
+        self.assertNotIn("attainment_metrics", student.get(path).json())
+        rubric = assessment_from_exam(published).questions[0].rubric
+        self.assertEqual(rubric[-1].rating_descriptions["met"], "Explains why, using evidence")
+        self.assertEqual(rubric[-1].id, "q1_M1_1")
+        upload(faculty, b"Clarity,Clear,Somewhat clear,Unclear")
+        self.assertEqual(faculty.get(path).json()["attainment_metrics"], original)
+        with self.portal.db() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM EXAM_ATTAINMENT_METRIC WHERE ExamID=?", (eid,)).fetchone()[0], 2)
+        saved = {"attainment_metrics": [{"criterion_id": rubric[-1].id, "text": rubric[-1].description,
+                                        "rating_descriptions": rubric[-1].rating_descriptions}],
+                 "criterion_results": [{"criterion_id": rubric[-1].id, "status": "partial"}]}
+        report = build_attainment_report(published, {}, [{"question_id": "q1", "turn_number": 1, "evaluation_json": saved}])
+        point = report["questions"][0]["attainment"]["key_points"][-1]
+        self.assertEqual((point["text"], point["status"]), ("Justification", "partial"))
+
+    def test_excel_question_rubrics_follow_the_matching_question(self):
+        from rag.faculty import assessment_from_exam
+        from rag.report import build_attainment_report
+
+        faculty = self.client("prof_a")
+        config = self.seed_exam(faculty, "exam_234567abcd")
+        template = faculty.get("/api/templates/question-rubric.xlsx")
+        self.assertEqual(template.status_code, 200)
+        response = faculty.post("/api/exams/import", data={"course_id": config["course_id"]},
+                                files={"file": ("template.xlsx", template.content)})
+        self.assertEqual(response.status_code, 200, response.text)
+        exam = response.json()
+        path = f"/api/exams/{exam['exam_id']}"
+        questions = faculty.get(path + "/edit").json()["questions"]
+        self.assertIn("attainment_rubric", questions[0])
+        questions.append({"id": "q2", "question": "What does durability guarantee?", "key_points": ["Persistence"]})
+        prompts = {q["id"]: q["question"] for q in questions}
+
+        def preview(rows, client=faculty):
+            book = Workbook()
+            book.active.append(["Question", "Met", "Partially Met", "Not Met"])
+            for row in rows:
+                book.active.append(row)
+            data = io.BytesIO()
+            book.save(data)
+            book.close()
+            return client.post(path + "/question-rubrics/preview", data={"prompts": json.dumps(prompts)},
+                               files={"file": ("scores.xlsx", data.getvalue())})
+
+        rows = [[questions[1]["question"], "Committed data survives a crash", "Mentions persistence", "Says committed data is lost"],
+                [questions[0]["question"], "Explains both balances roll back", "Identifies rollback", "The debit persists"]]
+        self.assertEqual(preview(rows, self.client("prof_b")).status_code, 404)
+        student = self.client("student")
+        self.assertEqual(preview(rows, student).status_code, 403)
+        self.assertEqual(preview([rows[0], ["Unknown question?", "a", "b", "c"]]).status_code, 400)
+        self.assertEqual(faculty.get(path + "/edit").json()["questions"], exam["questions"])
+        response = preview(rows)
+        self.assertEqual(response.status_code, 200, response.text)
+        for question in questions:
+            question["attainment_rubric"] = response.json()["rubrics"][question["id"]]
+        payload = {**config, "num_questions": 2, "questions": questions}
+        self.assertEqual(faculty.put(path, json=payload).status_code, 200)
+        self.assertEqual(faculty.get(path + "/edit").json()["questions"], questions)
+        self.assertEqual(faculty.post(path + "/publish", json=payload).status_code, 200)
+        published = faculty.get(path).json()
+        self.assertTrue(all("attainment_rubric" not in q for q in student.get(path).json()["questions"]))
+        scored = assessment_from_exam(published).questions
+        self.assertEqual([len(q.rubric) for q in scored], [1, 1])
+        self.assertEqual([q.rubric[0].rating_descriptions["met"] for q in scored], [rows[1][1], rows[0][1]])
+        first = scored[0].rubric[0]
+        saved = {"attainment_metrics": [{"criterion_id": first.id, "text": first.description,
+                                         "scope": first.scope, "rating_descriptions": first.rating_descriptions}],
+                 "criterion_results": [{"criterion_id": first.id, "status": "partial"}]}
+        report = build_attainment_report(published, {}, [{"question_id": scored[0].id, "evaluation_json": saved}])
+        points = [q["attainment"]["key_points"] for q in report["questions"]]
+        self.assertEqual([len(items) for items in points], [1, 1])
+        self.assertEqual([items[0]["status"] for items in points], ["partial", "not_assessed"])
+        self.assertEqual(points[1][0]["rating_descriptions"]["met"], rows[0][1])
 
     def client(self, name):
         client = TestClient(self.portal.app)
@@ -211,7 +354,7 @@ class ProfessorMediaTests(unittest.TestCase):
         self.assertEqual(saved["examiner"]["media_version"], first)
         second = self.upload(a, "green").json()["version"]
         self.assertNotEqual(first, second)
-        self.assertEqual(a.get(f'/api/exams/{eid}').json()['examiner']['media_version'],second)
+        self.assertEqual(a.get(f'/api/exams/{eid}').json()['examiner']['media_version'],first)
         with self.portal.db() as db:
             owner = db.execute("SELECT id FROM users WHERE username='prof_a'").fetchone()[0]
             self.assertEqual(db.execute('SELECT count(*) FROM AVATAR WHERE UserID=?',(owner,)).fetchone()[0],1)

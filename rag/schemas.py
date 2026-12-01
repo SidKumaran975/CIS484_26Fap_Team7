@@ -7,6 +7,8 @@ class RubricCriterion(BaseModel):
     id: str
     description: str
     required: bool = True
+    scope: Literal["question"] | None = None
+    rating_descriptions: dict[str, str] | None = None
 
 
 class Question(BaseModel):
