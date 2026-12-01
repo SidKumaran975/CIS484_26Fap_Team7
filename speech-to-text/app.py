@@ -10,7 +10,7 @@ from datetime import datetime
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from faster_whisper import WhisperModel
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 APP_DIR = Path(__file__).resolve().parent
@@ -31,6 +31,7 @@ from rag.faculty import (
 from rag.media import MediaGenerator
 from rag.index import CourseIndex
 from rag.recordings import FullRecordingStore, timestamp
+from rag.verification import MAX_DATA_URL_LENGTH, validate_pair, save_verification
 
 RECORDINGS_DIR = Path(
     os.environ.get("RECORDINGS_DIR", APP_DIR / "recordings")
@@ -136,7 +137,7 @@ def home(request: Request):
         return RedirectResponse(faculty_portal_url(request, "/login"), status_code=303)
     if user["role"] != "student":
         return RedirectResponse(faculty_portal_url(request), status_code=303)
-    return FileResponse(APP_DIR / "index.html")
+    return FileResponse(APP_DIR / "index.html", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/admin")
@@ -200,6 +201,8 @@ def analytics_runs(
 class StartSessionRequest(BaseModel):
     exam_id: str
     consent_acknowledged: bool = False
+    id_photo: str = Field(default="", max_length=MAX_DATA_URL_LENGTH)
+    face_photo: str = Field(default="", max_length=MAX_DATA_URL_LENGTH)
 
 
 @app.get("/api/exams")
@@ -211,12 +214,18 @@ def published_exams(_user: dict = Depends(require_portal_student)):
 def start_session(body: StartSessionRequest, background_tasks: BackgroundTasks, user: dict = Depends(require_portal_student)):
     if not body.consent_acknowledged:
         raise HTTPException(400, "Exam recording and AI usage acknowledgments are required")
+    try:
+        card, face = validate_pair(body.id_photo, body.face_photo)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
     engine = None
     try:
         engine = app.state.manager.engine_for_exam(body.exam_id)
         with app.state.analytics.run("session_start") as run:
             with run.stage("session_creation"):
                 response = engine.start_session(user)
+                with engine.sessions._connection() as connection:
+                    save_verification(connection, response["session_id"], user["id"], card, face)
             run.add_metric("exam_id", body.exam_id)
             run.add_metric("course_id", engine.assessment.course_id)
             run.set_context(

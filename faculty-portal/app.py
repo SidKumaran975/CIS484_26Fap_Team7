@@ -42,7 +42,7 @@ from typing import Optional
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 import auth
@@ -63,6 +63,7 @@ from rag.index import CourseIndex
 from rag.profiles import profile_paths, save_profile
 from rag.question_import import match_question_rubrics, parse_question_file
 from rag.sessions import SessionStore
+from rag.verification import initialize_verification, owned_session, verification_summary, review_verification
 from rag.database import database_path, initialize_database, connect, update_existing_questions, save_avatar, save_publication, read_publication
 
 # ================= CONFIG (override with environment variables) =================
@@ -621,6 +622,8 @@ def attainment_report(session_id: str, user: dict = Depends(require_faculty)):
             "FROM RECORDING WHERE SessionID=? ORDER BY StartTime, RecordingID",
             (session_id,),
         ).fetchall()
+    with db() as connection:
+        report["verification"] = verification_summary(connection, session_id)
     report['recordings'] = [
         {'id': row['RecordingID'], 'start_time': row['StartTime'],
          'end_time': row['EndTime'], 'status': row['RecordingStatus'],
@@ -628,6 +631,39 @@ def attainment_report(session_id: str, user: dict = Depends(require_faculty)):
         for row in recordings
     ]
     return report
+
+
+class IdentityReviewRequest(BaseModel):
+    status: str
+    note: str = Field(default="", max_length=1000)
+
+
+@app.get("/api/reports/{session_id}/verification/{kind}")
+def identity_photo(session_id: str, kind: str, user: dict = Depends(require_faculty)):
+    if kind not in ("id", "face"):
+        raise HTTPException(404, "Verification photo not found.")
+    with db() as connection:
+        if not owned_session(connection, session_id, user["id"]):
+            raise HTTPException(404, "Verification photo not found.")
+        initialize_verification(connection)
+        column = "IDPhoto" if kind == "id" else "FacePhoto"
+        row = connection.execute(f"SELECT {column} FROM SESSION_VERIFICATION WHERE SessionID=?", (session_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Verification photo not found.")
+        photo = bytes(row[0])
+    return Response(photo, media_type="image/jpeg", headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.post("/api/reports/{session_id}/verification")
+def review_identity(session_id: str, body: IdentityReviewRequest, user: dict = Depends(require_faculty)):
+    try:
+        with db() as connection:
+            result = review_verification(connection, session_id, user["id"], body.status, body.note.strip())
+        return {"verification": result}
+    except PermissionError:
+        raise HTTPException(404, "Verification record not found.") from None
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
 
 
 # ================= COURSES =================

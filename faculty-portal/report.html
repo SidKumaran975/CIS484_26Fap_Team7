@@ -63,7 +63,9 @@ summary{cursor:pointer}
 .clip-audio{display:block;width:100%;margin-top:8px}
 .no-audio{display:block;margin-top:6px;font-size:12px;color:var(--muted)}
 #status{padding:40px;text-align:center;color:var(--muted)}
+ .identity-review{border:1px solid var(--line);border-radius:16px;padding:16px;margin:16px 0;background:var(--panel)}.identity-photos{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}.identity-photos figure{margin:0}.identity-photos img{display:block;width:100%;height:220px;object-fit:contain;border:1px solid var(--line);border-radius:10px;background:#000}.identity-review textarea{width:100%;box-sizing:border-box;background:var(--panel-2);color:var(--text);border:1px solid var(--line);padding:10px;border-radius:8px}.identity-review .btn{margin:8px 8px 0 0}
 @media print{
+  .identity-review{display:none!important}
   :root{color-scheme:light}
   body{background:#fff;color:#000}
   .actions{display:none}
@@ -98,6 +100,7 @@ summary{cursor:pointer}
   </div>
   <div id="status">Loading report…</div>
   <div id="report" hidden>
+    <section class="identity-review" aria-labelledby="identityReviewTitle"><h2 id="identityReviewTitle">Student identity verification</h2><div id="identityReview"></div></section>
     <details class="session-recording" aria-label="Full session recording">
       <summary>Full session recording</summary>
       <div id="sessionRecordings"></div>
@@ -182,7 +185,51 @@ function attainmentCell(a) {
   return `<div class="summary">${esc(a.summary)}</div><ul class="points">${points}</ul>${flags.join("")}`;
 }
 
+function renderIdentity(r) {
+  const host=$("identityReview"),v=r.verification;
+  host.replaceChildren();
+  const status=document.createElement("p");
+  status.setAttribute("role","status");
+  status.textContent=v?"Identity review: "+v.status+" · Photos submitted "+when(v.captured_at):"No identity verification photos were collected for this session.";
+  host.append(status);
+  if(!v)return;
+  const details=document.createElement("details"),summary=document.createElement("summary");
+  summary.textContent="View private identity photos";details.append(summary);
+  const grid=document.createElement("div");grid.className="identity-photos";details.append(grid);host.append(details);
+  const id=decodeURIComponent(location.pathname.split("/").pop());
+  details.addEventListener("toggle",()=>{
+    if(!details.open||grid.children.length)return;
+    for(const [kind,label] of [["id","Student ID card"],["face","Student face at exam start"]]){
+      const figure=document.createElement("figure"),img=document.createElement("img"),caption=document.createElement("figcaption");
+      img.alt=label;img.src="/api/reports/"+encodeURIComponent(id)+"/verification/"+kind;caption.textContent=label;
+      figure.append(img,caption);grid.append(figure)
+    }
+  });
+  if(v.status!=="pending"){
+    const review=document.createElement("p");
+    review.textContent="Reviewed by "+(v.reviewed_by||"Instructor")+" · "+when(v.reviewed_at)+(v.note?" · "+v.note:"");host.append(review);return
+  }
+  const explanation=document.createElement("p");explanation.textContent="Compare the ID card and face photos manually. This decision is independent of the AI's attainment rating.";host.append(explanation);
+  const label=document.createElement("label");label.htmlFor="identityReviewNote";label.textContent="Review note (optional)";
+  const note=document.createElement("textarea");note.id="identityReviewNote";note.maxLength=1000;note.rows=2;host.append(label,note);
+  const buttons=[];
+  for(const [decision,text] of [["approved","Approve identity"],["rejected","Reject identity"]]){
+    const button=document.createElement("button");button.type="button";button.className="btn";button.textContent=text;button.disabled=true;buttons.push(button);host.append(button);
+    button.onclick=async()=>{
+      if(!confirm("Save identity review as "+decision+"? This does not change the attainment grade."))return;
+      buttons.forEach(b=>b.disabled=true);
+      try{
+        const res=await fetch("/api/reports/"+encodeURIComponent(id)+"/verification",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({status:decision,note:note.value})});
+        const data=await res.json();if(!res.ok)throw new Error(data.detail||"Review failed.");
+        r.verification=data.verification;renderIdentity(r)
+      }catch(error){status.textContent=error.message;buttons.forEach(b=>b.disabled=false)}
+    }
+  }
+  details.addEventListener("toggle",()=>buttons.forEach(b=>b.disabled=!details.open));
+}
+
 function render(r) {
+  renderIdentity(r);
   document.title = `${r.student_name} · Attainment Report`;
   $("student").textContent = r.student_name;
   $("meta").textContent = [r.course, r.exam_title, when(r.started_at), r.completed ? "Complete" : "In progress"].filter(Boolean).join(" · ");
