@@ -213,6 +213,11 @@ label{display:block;font-size:15px;color:#e6dfee;margin-bottom:7px;font-weight:7
 .q-tools{display:flex;gap:6px;flex-wrap:wrap}
 .q label{margin-top:12px}
 .q label:first-of-type{margin-top:0}
+.q .rubric-fields{display:grid;gap:12px;margin:12px 0}
+.q .rubric-fields label{display:block;margin:0 0 6px}
+.q .optional-key-points{margin:14px 0}
+.q .optional-key-points textarea{margin-top:8px}
+.q .rubric-fields textarea:invalid{border-color:var(--danger)}
 details{margin-top:12px;font-size:14px}
 summary{cursor:pointer;color:var(--muted)}
 .source{background:#15101b;border-left:3px solid var(--gold);padding:10px 12px;margin-top:8px;white-space:pre-wrap;border-radius:0 8px 8px 0;color:#cfc4d9}
@@ -1213,7 +1218,7 @@ $("manageDocsBtn").onclick = () => openCourse($("courseSel").value);
 function updateBuilderChrome() {
   const s = settings(), c = courseById(s.course_id);
   const total = state.b.materials.length, picked = s.material_ids.length;
-  const qs = state.b.questions, approved = qs.filter(q => q.approved).length;
+  const qs = state.b.questions, approved = qs.filter(q => q.approved && questionRubricValid(q)).length;
   $("builderSub").textContent = c ? `${c.code} · ${c.name}` : "Generate questions from a course's documents, review them, then publish.";
   $("summary").innerHTML = [
     ["Course", c ? c.code : "—"], ["Documents", c ? `${picked} of ${total}` : "—"], ["Questions", s.num_questions],
@@ -1300,11 +1305,20 @@ $("questionFile").onchange = async () => {
   finally { $("importQuestionsBtn").textContent = "Import Premade Questions"; setBusy(false); }
 };
 
+function questionRubricValid(q) {
+  return !q.attainment_rubric || ["met", "partial", "not_met"].every(key => {
+    const value = q.attainment_rubric[key];
+    return typeof value === "string" && value.trim().length > 0 && value.length <= 500;
+  });
+}
 function renderQuestions() {
   const box = $("questions"); box.innerHTML = "";
   state.b.questions.forEach((q, i) => {
     const div = document.createElement("div");
+    if (!questionRubricValid(q)) q.approved = false;
     div.className = "q" + (q.approved ? " approved" : "");
+    const hasRubric = Boolean(q.attainment_rubric || q.rubric?.length);
+    const keyPoints = `<label for="k${i}">${hasRubric ? "Additional supporting objectives (optional; one per line)" : "Key points a strong answer covers (one per line, never shown to students)"}</label><textarea id="k${i}" rows="3" data-field="key_points">${esc((q.key_points || []).join("\n"))}</textarea>`;
     div.innerHTML = `
       <div class="q-head">
         <div class="left"><strong>Question ${i + 1}</strong>${q.approved ? `<span class="badge green">Approved</span>` : `<span class="badge purple">Needs review</span>`}</div>
@@ -1317,21 +1331,26 @@ function renderQuestions() {
       <label for="q${i}">Essential question (grading reference; reworded for speech at publication)</label>
       <textarea id="q${i}" rows="2" data-field="question">${esc(q.question)}</textarea>
       ${q.rubric?.length ? `<details open><summary>CSV criteria</summary>${q.rubric.map(c=>`<p><strong>${esc(c.criterion)}</strong> · Met: ${esc(c.met)} · Partial: ${esc(c.partial)} · Variations: ${esc(c.accepted_variations)}</p>`).join("")}</details>` : ""}
-      ${q.attainment_rubric ? `<details open><summary>Question rubric</summary>
-        <div><strong>Met</strong> · ${esc(q.attainment_rubric.met)}</div>
-        <div><strong>Partially met</strong> · ${esc(q.attainment_rubric.partial)}</div>
-        <div><strong>Not met</strong> · ${esc(q.attainment_rubric.not_met)}</div></details>` : ""}
-      <label for="k${i}">Key points a strong answer covers (one per line, never shown to students)</label>
-      <textarea id="k${i}" rows="3" data-field="key_points">${esc((q.key_points || []).join("\n"))}</textarea>
+      ${q.attainment_rubric ? `<details open><summary>Professor-defined attainment rubric</summary>
+        <p class="sub">These descriptions determine the attainment rating. Edit any description here; all three are required (1–500 characters each).</p>
+        <div class="rubric-fields">${[["met","Met"],["partial","Partially Met"],["not_met","Not Met"]].map(([key,label])=>`<div><label for="rating-${i}-${key}">${label}</label><textarea id="rating-${i}-${key}" rows="3" maxlength="500" required data-rating="${key}">${esc(q.attainment_rubric[key])}</textarea></div>`).join("")}</div></details>` : ""}
+      ${hasRubric ? `<details class="optional-key-points"><summary>Optional supporting key points${q.key_points?.length ? " ("+q.key_points.length+")" : ""}</summary><p class="sub">The custom rubric is sufficient for grading. Add supporting objectives only if useful. These are never shown to students.</p>${keyPoints}</details>` : keyPoints}
       <details><summary>Source: ${esc(q.source_file || "unknown")}</summary><div class="source">${esc(q.source_excerpt || "No excerpt saved.")}</div></details>`;
     div.querySelectorAll("textarea").forEach(t => t.addEventListener("input", () => {
       const f = t.dataset.field;
-      q[f] = f === "key_points" ? t.value.split("\n").map(s => s.trim()).filter(Boolean) : t.value;
+      if (t.dataset.rating) {
+        q.attainment_rubric[t.dataset.rating] = t.value;
+      } else if (f) {
+        q[f] = f === "key_points" ? t.value.split("\n").map(s => s.trim()).filter(Boolean) : t.value;
+      }
       if (q.approved) { q.approved = false; div.classList.remove("approved");
         div.querySelector(".q-head .badge").outerHTML = `<span class="badge purple">Needs review</span>`;
         const a = div.querySelector('[data-act="approve"]'); a.textContent = "Approve"; a.classList.remove("secondary"); updateBuilderChrome(); }
     }));
-    div.querySelector('[data-act="approve"]').onclick = () => { q.approved = !q.approved; renderQuestions(); };
+    div.querySelector('[data-act="approve"]').onclick = () => {
+      if (!q.approved && !questionRubricValid(q)) return showStatus("error", `Question ${i+1}: complete all three rubric descriptions before approving.`);
+      q.approved = !q.approved; renderQuestions();
+    };
     div.querySelector('[data-act="delete"]').onclick = async () => {
       if (!await confirmAction(`Delete question ${i + 1}?`, "It's removed from this exam. Regenerate instead if you want a replacement.")) return;
       state.b.questions.splice(i, 1); renderQuestions();
@@ -1347,17 +1366,25 @@ function renderQuestions() {
   if (!state.b.questions.length && state.b.examId) box.innerHTML = `<div class="doc-list-empty">All questions were deleted. Generate again to start over.</div>`;
   updateBuilderChrome();
 }
-$("approveAllBtn").onclick = () => { state.b.questions.forEach(q => q.approved = true); renderQuestions(); };
+$("approveAllBtn").onclick = () => {
+  state.b.questions.forEach(q => q.approved = questionRubricValid(q));
+  renderQuestions();
+  const invalid = state.b.questions.findIndex(q => !questionRubricValid(q));
+  if (invalid !== -1) showStatus("error", "Complete all three rubric descriptions for question " + (invalid+1) + " before approving.");
+};
 
 function examPayload() { return { ...settings(), questions: state.b.questions.map(({ approved, ...q }) => q) }; }
 $("saveDraftBtn").onclick = async () => {
   if (!state.b.examId) return;
+  const invalid = state.b.questions.findIndex(q => !questionRubricValid(q));
+  if (invalid !== -1) return showStatus("error", `Question ${invalid+1}: complete all three rubric descriptions before saving.`);
   const btn = $("saveDraftBtn"); btn.disabled = true;
   try { await API.saveDraft(state.b.examId, examPayload()); toast(state.b.status === "published" ? "Saved. Publish again to update what students see." : "Draft saved"); }
   catch (e) { showStatus("error", "Save failed: " + esc(e.message)); }
   finally { updateBuilderChrome(); }
 };
 async function publish() {
+  if (state.b.questions.some(q => !questionRubricValid(q))) return showStatus("error", "Complete all three rubric descriptions before publishing.");
   if (!$("title").value.trim()) { $("title").focus(); return showStatus("error", "Give the exam a name before publishing."); }
   setBusy(true); $("publishTopBtn").textContent = $("publishBtn").textContent = "Preparing…";
   showStatus("info", '<span class="spinner"></span>Preparing exam for publication…');
