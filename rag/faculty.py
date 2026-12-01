@@ -177,6 +177,7 @@ class FacultyAssessmentManager:
             exam_id=exam_id,
         )
         engine.examiner = exam.get("examiner")
+        engine.seconds_per_question = max(1, int(exam.get("seconds_per_question") or 180))
         return engine
 
     def engine_for_session(

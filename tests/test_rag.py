@@ -239,6 +239,27 @@ class CourseTests(unittest.TestCase):
             finally:
                 engine.close()
 
+    def test_expired_question_without_answer_moves_on_without_model_call(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = Settings(course_content_dir=COURSE_DIR, vector_db_path=root / "qdrant",
+                                session_db_path=root / "sessions.sqlite3", media_dir=root / "media",
+                                embed_model="fake", evaluation_model="fake", media_mode="none", max_follow_ups=3)
+            engine = AssessmentEngine(settings)
+            try:
+                engine.index._embed = fake_embeddings
+                engine.publish_course()
+                session = engine.start_session()
+                with patch.object(engine.evaluator, "evaluate") as evaluate:
+                    first = engine.submit_response(session["session_id"], "", timed_out=True)
+                    self.assertEqual(first["action"], "move_on")
+                    self.assertEqual(first["evaluation"]["criterion_results"][0]["status"], "insufficient_evidence")
+                    second = engine.submit_response(session["session_id"], "", timed_out=True)
+                    self.assertTrue(second["completed"])
+                    evaluate.assert_not_called()
+            finally:
+                engine.close()
+
     def test_blank_follow_up_generates_specific_question(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

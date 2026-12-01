@@ -3,7 +3,7 @@ from .config import Settings
 from .course import load_assessment
 from .evaluator import Evaluator, choose_action, wording_key
 from .index import CourseIndex
-from .schemas import AssessmentDefinition, CourseStatus
+from .schemas import AssessmentDefinition, CourseStatus, Evaluation, CriterionResult
 from .sessions import SessionStore
 
 
@@ -80,9 +80,9 @@ class AssessmentEngine:
             "completed": False,
         }
 
-    def submit_response(self, session_id: str, transcript: str, recording: dict | None = None) -> dict:
+    def submit_response(self, session_id: str, transcript: str, recording: dict | None = None, *, timed_out: bool = False) -> dict:
         transcript = transcript.strip()
-        if not transcript:
+        if not transcript and not timed_out:
             raise ValueError("No speech was detected. Please record the answer again.")
 
         session = self.sessions.get(session_id)
@@ -99,7 +99,7 @@ class AssessmentEngine:
         }
         exchanges = self.sessions.exchanges_for_question(session_id, question.id)
         exchanges.append({"question": current_prompt, "answer": transcript})
-        combined_response = "\n".join(x["answer"] for x in exchanges)
+        combined_response = "\n".join(x["answer"] for x in exchanges if x["answer"].strip())
         query = "\n".join(
             [
                 f"Question: {question.prompt}",
@@ -107,24 +107,33 @@ class AssessmentEngine:
                 f"Student response: {combined_response}",
             ]
         )
-        self.progress_callback("Retrieving relevant course material…")
-        with analytics_stage("retrieval"):
-            retrieved = self.index.search(query, self.settings.top_k)
-        self.progress_callback("Evaluating your answer…")
-        with analytics_stage("rubric_evaluation"):
-            evaluation = self.evaluator.evaluate(
-                question,
-                self.assessment.objectives,
-                combined_response,
-                retrieved,
-                exchanges=exchanges,
+        if timed_out and not combined_response:
+            # No answer is evidence of no demonstrated attainment, not an AI judgment.
+            retrieved = []
+            evaluation = Evaluation(
+                criterion_results=[CriterionResult(criterion_id=c.id, status="insufficient_evidence",
+                    reason="Time expired without a spoken answer.") for c in question.rubric],
+                uncertainty="high", uncertainty_reason="No student response was available."
             )
+        else:
+            self.progress_callback("Retrieving relevant course material…")
+            with analytics_stage("retrieval"):
+                retrieved = self.index.search(query, self.settings.top_k)
+            self.progress_callback("Evaluating your answer…")
+            with analytics_stage("rubric_evaluation"):
+                evaluation = self.evaluator.evaluate(
+                    question,
+                    self.assessment.objectives,
+                    combined_response,
+                    retrieved,
+                    exchanges=exchanges,
+                )
         recorder = current_run()
         if recorder is not None:
             recorder.add_metric("retrieved_chunks", len(retrieved))
             recorder.add_metric("student_response_words", len(transcript.split()))
         required = {criterion.id for criterion in question.rubric if criterion.required}
-        action = choose_action(
+        action = "move_on" if timed_out else choose_action(
             evaluation,
             required,
             follow_up_count,
@@ -158,6 +167,7 @@ class AssessmentEngine:
 
         saved_evaluation = evaluation.model_dump()
         saved_evaluation["cumulative"] = True
+        saved_evaluation["timed_out"] = timed_out
         saved_evaluation["attainment_metrics"] = [
             {"criterion_id": c.id, "text": c.description, "rating_descriptions": c.rating_descriptions,
              **({"scope": c.scope} if c.scope else {})}

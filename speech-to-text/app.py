@@ -5,6 +5,7 @@ import uuid
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
+from datetime import datetime
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
@@ -21,6 +22,7 @@ from rag.analytics import AnalyticsStore
 from rag.config import Settings
 from rag.faculty import (
     FacultyAssessmentManager,
+    load_published_exam,
     current_portal_user,
     list_published_exams,
     require_portal_student,
@@ -252,21 +254,22 @@ def answer_progress(session_id: str, interaction_id: str, user: dict = Depends(r
 async def submit_answer(
     background_tasks: BackgroundTasks,
     session_id: str = Form(...),
-    audio: UploadFile = File(...),  # noqa: B008 - FastAPI dependency marker
+    audio: UploadFile | None = File(None),  # absent only when time expired without a recording
     response_start: str = Form(...),
     response_end: str = Form(...),
     interaction_id: str = Form(...),
+    timed_out: bool = Form(False),
     user: dict = Depends(require_portal_student),
 ):
     settings: Settings = app.state.settings
-    content_type = audio.content_type or ""
-    if not content_type.startswith("audio/"):
+    content_type = (audio.content_type or "") if audio else ""
+    if audio is not None and not content_type.startswith("audio/"):
         raise HTTPException(status_code=415, detail="An audio recording is required")
 
-    payload = await audio.read(settings.max_audio_bytes + 1)
+    payload = await audio.read(settings.max_audio_bytes + 1) if audio else b""
     if len(payload) > settings.max_audio_bytes:
         raise HTTPException(status_code=413, detail="Audio recording is too large")
-    if not payload:
+    if not payload and not timed_out:
         raise HTTPException(status_code=400, detail="Audio recording is empty")
 
     progress_key = (user["id"], session_id, interaction_id)
@@ -287,9 +290,15 @@ async def submit_answer(
             )
             start, end = timestamp(response_start), timestamp(response_end)
             with engine.sessions._connection() as c:
-                active = c.execute('SELECT InteractionID FROM INTERACTION WHERE SessionID=? AND Evaluation IS NULL',(session_id,)).fetchone()
+                active = c.execute('SELECT InteractionID, QuestionEndTime FROM INTERACTION WHERE SessionID=? AND Evaluation IS NULL',(session_id,)).fetchone()
                 if not active or active[0] != interaction_id:
                     raise ValueError('This answer does not belong to the active interaction')
+                if timed_out:
+                    if not active[1]:
+                        raise ValueError("Question playback must finish before its timer expires.")
+                    elapsed = (datetime.fromisoformat(end) - datetime.fromisoformat(active[1])).total_seconds()
+                    if elapsed < max(0, engine.seconds_per_question - 2):
+                        raise ValueError("The question time limit has not expired.")
                 full = c.execute('SELECT RecordingStatus FROM RECORDING WHERE RecordingID=?',(session_id,)).fetchone()
                 status = c.execute('SELECT SessionStatus FROM "SESSION" WHERE SessionID=?',(session_id,)).fetchone()
                 if not full or full[0] != 'recording' or status[0] != 'active':
@@ -302,12 +311,15 @@ async def submit_answer(
             suffix = {'audio/webm':'.webm','audio/ogg':'.ogg','audio/wav':'.wav',
                       'audio/x-wav':'.wav','audio/mpeg':'.mp3','audio/mp4':'.m4a',
                       'audio/flac':'.flac'}.get(audio_format,'.audio')
-            recording_path = RECORDINGS_DIR / f"{uuid.uuid4()}{suffix}"
-            recording_path.write_bytes(payload)
-            with run.stage("speech_to_text"):
-                transcript = await run_in_threadpool(
-                    transcribe_audio, app.state.whisper, recording_path
-                )
+            recording_path = None
+            transcript = ""
+            if payload:
+                recording_path = RECORDINGS_DIR / f"{uuid.uuid4()}{suffix}"
+                recording_path.write_bytes(payload)
+                with run.stage("speech_to_text"):
+                    transcript = await run_in_threadpool(
+                        transcribe_audio, app.state.whisper, recording_path
+                    )
             run.add_metric("transcript_words", len(transcript.split()))
             with run.stage("assessment_engine"):
                 update_stage("Evaluating your answer…")
@@ -315,30 +327,37 @@ async def submit_answer(
                 run.add_metric("course_id", engine.assessment.course_id)
                 response = await run_in_threadpool(
                     engine.submit_response, session_id, transcript,
-                    {"path": str(recording_path), "format": audio_format, "start_time":start,"end_time":end,"interaction_id":interaction_id},
+                    {"path": str(recording_path) if recording_path else None, "format": audio_format or None, "start_time":start,"end_time":end,"interaction_id":interaction_id},
+                    **({"timed_out": True} if timed_out else {}),
                 )
             run.set_context(question_id=response["question_id"])
             # The grade and next interaction are saved. Media does not need Qdrant.
             examiner, sessions = engine.examiner, engine.sessions
             await run_in_threadpool(engine.close)
             engine = None
-            with run.stage("examiner_media"):
-                if not response["completed"]:
-                    update_stage("Preparing follow-up media…" if response["action"] in {"probe", "clarify", "deepen"} else "Loading the next question…")
-                if (not response["completed"] and response["action"] in {"probe", "clarify", "deepen"}
-                        and app.state.settings.media_mode == "avatar"
-                        and os.environ.get("FOLLOW_UP_PLAYBACK", "audio_first") == "audio_first"):
-                    update_stage("Generating follow-up audio (voice synthesis)…")
-                    url = await run_in_threadpool(
-                        app.state.media.generate, response["next_prompt"], examiner, speech_only=True
-                    )
-                    response.update(media_url=url, media_error=None, replay_video_url=url[:-4] + ".mp4")
-                    background_tasks.add_task(prepare_replay, response.copy(), examiner, sessions)
-                else:
-                    response = await run_in_threadpool(
-                        add_media, response, app.state.media, "next_prompt", examiner
-                    )
-                    retain_question_video(response, sessions)
+            try:
+                with run.stage("examiner_media"):
+                    if not response["completed"]:
+                        update_stage("Preparing follow-up media…" if response["action"] in {"probe", "clarify", "deepen"} else "Loading the next question…")
+                    if (not response["completed"] and response["action"] in {"probe", "clarify", "deepen"}
+                            and app.state.settings.media_mode == "avatar"
+                            and os.environ.get("FOLLOW_UP_PLAYBACK", "audio_first") == "audio_first"):
+                        update_stage("Generating follow-up audio (voice synthesis)…")
+                        url = await run_in_threadpool(
+                            app.state.media.generate, response["next_prompt"], examiner, speech_only=True
+                        )
+                        response.update(media_url=url, media_error=None, replay_video_url=url[:-4] + ".mp4")
+                        background_tasks.add_task(prepare_replay, response.copy(), examiner, sessions)
+                    else:
+                        response = await run_in_threadpool(
+                            add_media, response, app.state.media, "next_prompt", examiner
+                        )
+                        retain_question_video(response, sessions)
+            except Exception as exc:
+                # The answer is already committed. Return the next interaction,
+                # never ask the student to submit the previous answer again.
+                logging.getLogger(__name__).error("Next question media failed (%s)", type(exc).__name__)
+                response.update(media_url=None, media_error="Your answer was saved. Retry loading the next question.", replay_video_url=None)
             return response
     except HTTPException:
         raise
@@ -363,6 +382,41 @@ async def submit_answer(
             ANSWER_PROGRESS.pop(progress_key, None)
         if engine is not None:
             await run_in_threadpool(engine.close)
+
+
+@app.post("/api/sessions/{session_id}/question-media/{interaction_id}")
+def retry_question_media(session_id: str, interaction_id: str, background_tasks: BackgroundTasks, user: dict = Depends(require_portal_student)):
+    manager = app.state.manager
+    try:
+        session = manager.session_for_student(session_id, user["id"])
+        if session.get("student_id") is None or session["completed"]:
+            raise HTTPException(409, "No active assessment question.")
+        with manager.sessions._connection() as c:
+            pending = c.execute('SELECT ActualQuestionTxt FROM INTERACTION WHERE SessionID=? AND InteractionID=? AND Evaluation IS NULL',
+                                (session_id, interaction_id)).fetchone()
+            active = c.execute('SELECT SessionStatus FROM "SESSION" WHERE SessionID=?', (session_id,)).fetchone()
+            if not pending or not active or active[0] != "active":
+                raise HTTPException(409, "This question is no longer active.")
+        exam, _ = load_published_exam(session["exam_id"])
+        response = {"session_id": session_id, "interaction_id": interaction_id, "next_prompt": pending[0], "completed": False}
+        examiner = exam.get("examiner")
+        if session["follow_up_count"] and app.state.settings.media_mode == "avatar" and os.environ.get("FOLLOW_UP_PLAYBACK", "audio_first") == "audio_first":
+            url = app.state.media.generate(pending[0], examiner, speech_only=True)
+            response.update(media_url=url, media_error=None, replay_video_url=url[:-4] + ".mp4")
+            background_tasks.add_task(prepare_replay, response.copy(), examiner, manager.sessions)
+        else:
+            response = add_media(response, app.state.media, "next_prompt", examiner)
+            retain_question_video(response, manager.sessions)
+        return {key: response.get(key) for key in ("media_url", "media_error", "replay_video_url")}
+    except HTTPException:
+        raise
+    except PermissionError as exc:
+        raise HTTPException(403, "Assessment access denied.") from exc
+    except KeyError as exc:
+        raise HTTPException(404, "Assessment not found.") from exc
+    except Exception as exc:
+        logging.getLogger(__name__).error("Media retry failed (%s)", type(exc).__name__)
+        raise HTTPException(503, "Could not load the question media. Retry or contact your instructor.") from exc
 
 
 def prepare_replay(response, examiner, sessions):
