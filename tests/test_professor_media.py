@@ -83,16 +83,25 @@ class ProfessorMediaTests(unittest.TestCase):
         cls.temp.cleanup()
 
     def setUp(self):
+        mode_patch = patch.dict(os.environ, {})
+        mode_patch.start()
+        self.addCleanup(mode_patch.stop)
+        os.environ.pop("PUBLISH_BATCH_MEDIA", None)
         # Exercise real preparation/cache logic without loading the neural models.
-        generator = MediaGenerator(Settings(media_mode="avatar", media_dir=self.root / "publish-media"))
+        generator = MediaGenerator(Settings(media_mode="avatar", media_dir=self.root / self._testMethodName / "publish-media"))
         generator.avatar = self.root / "publish-avatar.png"
         generator.avatar.write_bytes(photo())
         media_patch = patch.object(self.portal, "PUBLISH_MEDIA", generator)
         media_patch.start()
         self.addCleanup(media_patch.stop)
-        def render(command, cwd, label):
-            flag = "--outfile" if "--outfile" in command else "--output"
-            Path(command[command.index(flag) + 1]).write_bytes(b"prepared")
+        def render(command, cwd, label, **kwargs):
+            if "--jobs-json" in command:
+                jobs = json.loads(Path(command[command.index("--jobs-json") + 1]).read_text())
+                for job in jobs:
+                    Path(job.get("outfile") or job["output"]).write_bytes(b"prepared")
+            else:
+                flag = "--outfile" if "--outfile" in command else "--output"
+                Path(command[command.index(flag) + 1]).write_bytes(b"prepared")
         render_patch = patch.object(generator, "_run", side_effect=render)
         self.renderer = render_patch.start()
         self.addCleanup(render_patch.stop)
@@ -108,11 +117,11 @@ class ProfessorMediaTests(unittest.TestCase):
         completed = threading.Event()
         entered = threading.Event()
         render = self.renderer.side_effect
-        def paused(*args):
+        def paused(*args, **kwargs):
             entered.set()
             if not completed.wait(5):
                 raise RuntimeError("Timed out waiting for test release")
-            render(*args)
+            render(*args, **kwargs)
         self.renderer.side_effect = paused
         try:
             job = faculty.post(f"/api/exams/{eid}/publish?background=true", json=payload).json()
@@ -124,6 +133,8 @@ class ProfessorMediaTests(unittest.TestCase):
             completed.set()
         self.portal.PUBLISH_JOBS[eid][1].result(timeout=5)
         self.assertTrue(faculty.get(status).json()["ok"])
+        self.assertEqual(self.renderer.call_count, 2)
+        self.assertEqual([call.args[2] for call in self.renderer.call_args_list], ["XTTS batch", "Wav2Lip batch"])
         saved = faculty.get(f"/api/exams/{eid}").json()
         self.renderer.reset_mock()
         for q in saved["questions"]:

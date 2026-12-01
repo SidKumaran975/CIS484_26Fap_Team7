@@ -1179,7 +1179,7 @@ def prepare_publication(exam_id: str, s: PublishRequest, user: dict, progress: d
             previous_publication = {}
     previous_questions = {str(q.get("id")): q for q in previous_publication.get("questions", []) if q.get("id")}
     reworder = Evaluator(Settings().evaluation_model)
-    batch_media = os.environ.get("PUBLISH_BATCH_MEDIA", "0") == "1"
+    batch_media = os.environ.get("PUBLISH_BATCH_MEDIA", "1") == "1"
     with ANALYTICS.run("exam_media_preparation") as run:
         run.add_metric("exam_id", exam_id)
         run.add_metric("fixed_questions", len(exam["questions"]))

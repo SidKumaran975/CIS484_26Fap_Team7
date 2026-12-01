@@ -189,6 +189,8 @@ class MediaGenerator:
                         audio_jobs[audio_path] = {"text": text, "output": str(work / audio_path.name)}
                     if final_path == video_path:
                         video_jobs[video_path] = {"audio": str(audio_path), "outfile": str(work / video_path.name)}
+                if not audio_jobs and not video_jobs:
+                    notify("All question media already prepared; reusing cached clips.")
                 if audio_jobs:
                     notify(f"Generating {len(audio_jobs)} audio clips with one XTTS model.")
                     jobs_path = work / "audio-jobs.json"
