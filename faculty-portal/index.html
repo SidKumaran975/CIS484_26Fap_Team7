@@ -1298,7 +1298,7 @@ $("questionFile").onchange = async () => {
     state.b.questions = res.questions.map(q => ({ ...q, approved: false }));
     $("title").value = res.title; $("numQ").value = res.question_count;
     $("step-4").classList.remove("hidden"); renderQuestions();
-    showStatus("success", `Imported ${plural(res.question_count, "question")}. Add or review private key points, then approve and publish.`);
+    showStatus("success", `Imported ${plural(res.question_count, "question")}. Review the grading rubrics or key points, then approve and publish.`);
     $("step-4").scrollIntoView({ behavior: "smooth", block: "start" });
     loadCourses();
   } catch (e) { showStatus("error", "Import failed: " + esc(e.message)); }
@@ -1334,8 +1334,18 @@ function renderQuestions() {
       ${q.attainment_rubric ? `<details open><summary>Professor-defined attainment rubric</summary>
         <p class="sub">These descriptions determine the attainment rating. Edit any description here; all three are required (1–500 characters each).</p>
         <div class="rubric-fields">${[["met","Met"],["partial","Partially Met"],["not_met","Not Met"]].map(([key,label])=>`<div><label for="rating-${i}-${key}">${label}</label><textarea id="rating-${i}-${key}" rows="3" maxlength="500" required data-rating="${key}">${esc(q.attainment_rubric[key])}</textarea></div>`).join("")}</div></details>` : ""}
-      ${hasRubric ? `<details class="optional-key-points"><summary>Optional supporting key points${q.key_points?.length ? " ("+q.key_points.length+")" : ""}</summary><p class="sub">The custom rubric is sufficient for grading. Add supporting objectives only if useful. These are never shown to students.</p>${keyPoints}</details>` : keyPoints}
+      ${hasRubric ? `<div class="optional-key-points"><button type="button" class="btn secondary small" data-act="supporting-objectives" aria-expanded="false" aria-controls="supporting-${i}">${q.key_points?.length ? "View optional supporting objectives" : "Add optional supporting objectives"}</button><div id="supporting-${i}" class="hidden"><p class="sub">The custom rubric is sufficient for grading. These optional objectives are never shown to students.</p>${keyPoints}</div></div>` : keyPoints}
       <details><summary>Source: ${esc(q.source_file || "unknown")}</summary><div class="source">${esc(q.source_excerpt || "No excerpt saved.")}</div></details>`;
+    const supportingToggle = div.querySelector('[data-act="supporting-objectives"]');
+    if (supportingToggle) {
+      const panel = div.querySelector(`#supporting-${i}`);
+      supportingToggle.onclick = () => {
+        const show = panel.classList.contains("hidden");
+        panel.classList.toggle("hidden", !show);
+        supportingToggle.setAttribute("aria-expanded", String(show));
+        supportingToggle.textContent = show ? "Hide optional supporting objectives" : (q.key_points?.length ? "View optional supporting objectives" : "Add optional supporting objectives");
+      };
+    }
     div.querySelectorAll("textarea").forEach(t => t.addEventListener("input", () => {
       const f = t.dataset.field;
       if (t.dataset.rating) {
