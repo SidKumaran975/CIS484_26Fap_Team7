@@ -422,6 +422,13 @@ def now() -> str:
 
 # ================= APP + PAGES =================
 app = FastAPI(title="Faculty Exam Builder")
+
+@app.get("/accessibility/assets/{filename}")
+def accessibility_asset(filename: str):
+    if filename not in {"accessibility.css", "accessibility.js", "portal-theme.css"}:
+        raise HTTPException(404, "Asset not found")
+    return FileResponse(ROOT_DIR / "settings-and-accessibility" / filename, media_type="text/javascript" if filename.endswith(".js") else "text/css")
+
 if CORS_ORIGINS:   # only needed if the page is hosted somewhere other than this server
     app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"])
 app.include_router(auth.router)

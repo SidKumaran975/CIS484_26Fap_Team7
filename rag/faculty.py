@@ -76,11 +76,18 @@ def list_published_exams() -> list[dict]:
     with _connect() as connection:
         rows = connection.execute(
             """SELECT e.id AS exam_id, e.title, e.published_at,
-                      co.code AS course, co.name AS course_name, co.term
+                      co.code AS course, co.name AS course_name, co.term,
+                      json_extract(e.settings, '$.seconds_per_question') AS seconds_per_question
                FROM exams e JOIN courses co ON co.id=e.course_id
                WHERE e.status='published' ORDER BY e.published_at DESC"""
         ).fetchall()
-    return [dict(row) for row in rows]
+    exams = [dict(row) for row in rows]
+    for exam in exams:
+        try:
+            exam['seconds_per_question'] = max(1, int(exam['seconds_per_question'] or 180))
+        except (TypeError, ValueError):
+            exam['seconds_per_question'] = 180
+    return exams
 
 
 def load_published_exam(exam_id: str) -> tuple[dict, Path]:

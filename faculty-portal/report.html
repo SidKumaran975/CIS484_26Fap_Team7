@@ -77,9 +77,14 @@ summary{cursor:pointer}
 }
 @media (max-width:600px){h1{font-size:24px}main{padding:20px 16px 40px}}
 </style>
+<link rel="stylesheet" href="/accessibility/assets/accessibility.css">
+<link rel="stylesheet" href="/accessibility/assets/portal-theme.css">
+<script src="/accessibility/assets/accessibility.js" defer></script>
 </head>
 <body>
-<main>
+<a class="a11y-skip" href="#main-content">Skip to main content</a>
+<main id="main-content" tabindex="-1">
+<button class="portal-a11y-button" type="button" data-accessibility-settings>Settings and Accessibility</button>
   <div class="top">
     <div>
       <div class="eyebrow">Attainment report</div>

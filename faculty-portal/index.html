@@ -306,8 +306,12 @@ summary{cursor:pointer;color:var(--muted)}
   .table-row .hide-mobile,.table-row.head{display:none}
 }
 </style>
+<link rel="stylesheet" href="/accessibility/assets/accessibility.css">
+<link rel="stylesheet" href="/accessibility/assets/portal-theme.css">
+<script src="/accessibility/assets/accessibility.js" defer></script>
 </head>
 <body>
+<a class="a11y-skip" href="#main-content">Skip to main content</a>
 <div class="app-shell">
   <!-- ================= SIDEBAR ================= -->
   <aside class="sidebar">
@@ -330,7 +334,8 @@ summary{cursor:pointer;color:var(--muted)}
     </div>
   </aside>
 
-  <main class="main">
+  <main class="main" id="main-content" tabindex="-1">
+<button class="portal-a11y-button" type="button" data-accessibility-settings>Settings and Accessibility</button>
     <!-- ================= DASHBOARD ================= -->
     <section id="view-dashboard" class="view">
       <div class="topbar">

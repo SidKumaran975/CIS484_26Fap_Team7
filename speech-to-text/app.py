@@ -74,6 +74,13 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Capstone Oral Assessment", lifespan=lifespan)
 
+@app.get("/accessibility/assets/{filename}")
+def accessibility_asset(filename: str):
+    if filename not in {"accessibility.css", "accessibility.js", "portal-theme.css"}:
+        raise HTTPException(404, "Asset not found")
+    return FileResponse(ROOT_DIR / "settings-and-accessibility" / filename, media_type="text/javascript" if filename.endswith(".js") else "text/css")
+
+
 
 def require_admin(provided_token: str | None, settings: Settings) -> None:
     if settings.admin_token and provided_token != settings.admin_token:
@@ -189,6 +196,7 @@ def analytics_runs(
 
 class StartSessionRequest(BaseModel):
     exam_id: str
+    consent_acknowledged: bool = False
 
 
 @app.get("/api/exams")
@@ -198,6 +206,8 @@ def published_exams(_user: dict = Depends(require_portal_student)):
 
 @app.post("/api/sessions")
 def start_session(body: StartSessionRequest, background_tasks: BackgroundTasks, user: dict = Depends(require_portal_student)):
+    if not body.consent_acknowledged:
+        raise HTTPException(400, "Exam recording and AI usage acknowledgments are required")
     engine = None
     try:
         engine = app.state.manager.engine_for_exam(body.exam_id)
