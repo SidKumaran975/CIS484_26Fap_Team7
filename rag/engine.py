@@ -1,7 +1,7 @@
 from .analytics import analytics_stage, current_run
 from .config import Settings
 from .course import load_assessment
-from .evaluator import Evaluator, choose_action
+from .evaluator import Evaluator, choose_action, wording_key
 from .index import CourseIndex
 from .schemas import AssessmentDefinition, CourseStatus
 from .sessions import SessionStore
@@ -58,6 +58,7 @@ class AssessmentEngine:
         if not status.ready:
             raise RuntimeError(status.message)
         question = self.assessment.questions[0]
+        prompt = question.spoken_prompt or question.prompt
         student = student or {}
         session = self.sessions.create(
             self.assessment.course_id,
@@ -65,18 +66,20 @@ class AssessmentEngine:
             student_id=student.get("id"),
             student_username=student.get("username"),
             student_name=student.get("display_name"),
-            initial_prompt=question.prompt,
+            initial_prompt=prompt,
         )
+        interaction_id = self.sessions.prepare_interaction(session['id'], question.id, prompt, question.prompt)
         return {
             "session_id": session["id"],
+            "interaction_id": interaction_id,
             "question_id": question.id,
             "question_number": 1,
             "question_count": len(self.assessment.questions),
-            "prompt": question.prompt,
+            "prompt": prompt,
             "completed": False,
         }
 
-    def submit_response(self, session_id: str, transcript: str) -> dict:
+    def submit_response(self, session_id: str, transcript: str, recording: dict | None = None) -> dict:
         transcript = transcript.strip()
         if not transcript:
             raise ValueError("No speech was detected. Please record the answer again.")
@@ -93,8 +96,9 @@ class AssessmentEngine:
             objective_id: self.assessment.objectives[objective_id]
             for objective_id in question.objectives
         }
-        previous = self.sessions.transcripts_for_question(session_id, question.id)
-        combined_response = "\n".join(previous + [transcript])
+        exchanges = self.sessions.exchanges_for_question(session_id, question.id)
+        exchanges.append({"question": current_prompt, "answer": transcript})
+        combined_response = "\n".join(x["answer"] for x in exchanges)
         query = "\n".join(
             [
                 f"Question: {question.prompt}",
@@ -110,6 +114,7 @@ class AssessmentEngine:
                 self.assessment.objectives,
                 combined_response,
                 retrieved,
+                exchanges=exchanges,
             )
         recorder = current_run()
         if recorder is not None:
@@ -131,7 +136,7 @@ class AssessmentEngine:
             next_number = None
             if not completed:
                 next_question = self.assessment.questions[next_index]
-                next_prompt = next_question.prompt
+                next_prompt = next_question.spoken_prompt or next_question.prompt
                 next_question_id = next_question.id
                 next_number = next_index + 1
             progress = (next_index, 0, completed)
@@ -139,26 +144,50 @@ class AssessmentEngine:
             completed = False
             next_question_id = question.id
             next_number = question_index + 1
-            next_prompt = evaluation.suggested_follow_up.strip() or (
-                "Please expand on the required concept that was missing from your answer."
-            )
+            next_prompt = evaluation.suggested_follow_up.strip()
+            if not wording_key(next_prompt) or wording_key(next_prompt) in {wording_key(x["question"]) for x in exchanges}:
+                with analytics_stage("follow_up_generation"):
+                    next_prompt = self.evaluator.generate_follow_up(
+                        question, combined_response, evaluation, current_prompt, exchanges=exchanges
+                    )
             progress = (question_index, follow_up_count + 1, False)
 
+        saved_evaluation = evaluation.model_dump()
+        saved_evaluation["cumulative"] = True
+        saved_evaluation["attainment_metrics"] = [
+            {"criterion_id": c.id, "text": c.description, "rating_descriptions": c.rating_descriptions,
+             **({"scope": c.scope} if c.scope else {})}
+            for c in question.rubric if c.rating_descriptions
+        ]
         turn_id = self.sessions.record_turn_and_update(
             session_id=session_id,
             question_id=question.id,
             prompt=current_prompt,
             transcript=transcript,
-            evaluation=evaluation.model_dump(),
+            evaluation=saved_evaluation,
             retrieved=[chunk.model_dump() for chunk in retrieved],
             action=action,
             question_index=progress[0],
             follow_up_count=progress[1],
             completed=progress[2],
             next_prompt=next_prompt,
+            recording=recording,
         )
+        interaction_id = None
+        if not completed:
+            essential = self.assessment.questions[progress[0]].prompt if action == "move_on" else None
+            if action != 'move_on':
+                concepts = evaluation.missing_concepts or evaluation.misconceptions
+                if not concepts:
+                    missed = {r.criterion_id for r in evaluation.criterion_results if r.status != 'met'}
+                    concepts = [r.description for r in question.rubric if r.id in missed]
+                essential = evaluation.follow_up_essential_question.strip() or (
+                    'Explain ' + '; '.join(concepts) + '.' if concepts else question.prompt
+                )
+            interaction_id = self.sessions.prepare_interaction(session_id, next_question_id, next_prompt, essential)
         return {
             "session_id": session_id,
+            "interaction_id": interaction_id,
             "turn_id": turn_id,
             "question_id": question.id,
             "transcript": transcript,

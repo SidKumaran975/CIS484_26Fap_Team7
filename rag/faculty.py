@@ -13,16 +13,17 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request
 
+from .attainment_metrics import question_rating_metric
+from .rubric import exam_question_criteria
 from .config import ROOT_DIR, Settings
 from .engine import AssessmentEngine
 from .schemas import AssessmentDefinition, Question, RubricCriterion
 from .sessions import SessionStore
+from .database import database_path, connect, read_publication
 
 SESSION_COOKIE = "examportal_session"
 FACULTY_DIR = ROOT_DIR / "faculty-portal"
-FACULTY_DB_PATH = Path(
-    os.environ.get("FACULTY_DB_PATH", FACULTY_DIR / "exam_builder.db")
-).resolve()
+FACULTY_DB_PATH = database_path()
 FACULTY_EXAMS_DIR = Path(
     os.environ.get("FACULTY_EXAMS_DIR", FACULTY_DIR / "exams")
 ).resolve()
@@ -37,10 +38,7 @@ FACULTY_INDEX_STORAGE = Path(
 def _connect() -> sqlite3.Connection:
     if not FACULTY_DB_PATH.is_file():
         raise HTTPException(503, "The faculty portal has not been initialized yet.")
-    connection = sqlite3.connect(FACULTY_DB_PATH)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA busy_timeout=5000")
-    return connection
+    return connect(FACULTY_DB_PATH)
 
 
 def current_portal_user(request: Request) -> dict | None:
@@ -79,20 +77,26 @@ def list_published_exams() -> list[dict]:
     with _connect() as connection:
         rows = connection.execute(
             """SELECT e.id AS exam_id, e.title, e.published_at,
-                      co.code AS course, co.name AS course_name, co.term
+                      co.code AS course, co.name AS course_name, co.term,
+                      json_extract(e.settings, '$.seconds_per_question') AS seconds_per_question
                FROM exams e JOIN courses co ON co.id=e.course_id
                WHERE e.status='published' ORDER BY e.published_at DESC"""
         ).fetchall()
-    return [dict(row) for row in rows]
+    exams = [dict(row) for row in rows]
+    for exam in exams:
+        try:
+            exam['seconds_per_question'] = max(1, int(exam['seconds_per_question'] or 180))
+        except (TypeError, ValueError):
+            exam['seconds_per_question'] = 180
+    return exams
 
 
 def load_published_exam(exam_id: str) -> tuple[dict, Path]:
     if not re.fullmatch(r"exam_[0-9a-f]{10}", exam_id):
         raise KeyError(exam_id)
     path = FACULTY_EXAMS_DIR / f"{exam_id}.json"
-    if not path.is_file():
-        raise KeyError(exam_id)
-    return json.loads(path.read_text(encoding="utf-8")), path
+    with _connect() as c:
+        return read_publication(c, exam_id), path
 
 
 def assessment_from_exam(exam: dict) -> AssessmentDefinition:
@@ -101,7 +105,8 @@ def assessment_from_exam(exam: dict) -> AssessmentDefinition:
     for question_number, raw in enumerate(exam.get("questions", []), start=1):
         question_id = str(raw.get("id") or f"Q{question_number:03d}")
         key_points = [str(point).strip() for point in raw.get("key_points", []) if str(point).strip()]
-        if not key_points:
+        ratings = raw.get("attainment_rubric")
+        if not key_points and not ratings:
             key_points = ["The response directly and accurately addresses the question."]
         objective_ids: list[str] = []
         rubric: list[RubricCriterion] = []
@@ -110,11 +115,25 @@ def assessment_from_exam(exam: dict) -> AssessmentDefinition:
             criterion_id = f"{question_id}_R{point_number}"
             objectives[objective_id] = point
             objective_ids.append(objective_id)
-            rubric.append(RubricCriterion(id=criterion_id, description=point, required=True))
+            if not ratings:
+                rubric.append(RubricCriterion(id=criterion_id, description=point, required=True))
+        if raw.get("rubric"):
+            rubric = exam_question_criteria(raw, question_id)
+        if ratings:
+            metric = question_rating_metric(question_id, ratings)
+            rubric.append(RubricCriterion(id=metric["criterion_id"], description=metric["text"],
+                                          rating_descriptions=ratings, scope="question"))
+        for metric in exam.get("attainment_metrics", []):
+            rubric.append(RubricCriterion(
+                id=f"{question_id}_{metric['id']}",
+                description=metric["metric"],
+                rating_descriptions={"met": metric["met"], "partial": metric["partially_met"], "not_met": metric["not_met"]},
+            ))
         questions.append(
             Question(
                 id=question_id,
                 prompt=str(raw.get("question", "")).strip(),
+                spoken_prompt=str(raw.get("spoken_prompt") or raw.get("question") or "").strip(),
                 objectives=objective_ids,
                 rubric=rubric,
             )
@@ -144,6 +163,7 @@ class FacultyAssessmentManager:
         course_id = str(exam["course_id"])
         course_settings = replace(
             self.settings,
+            max_follow_ups=(self.settings.max_follow_ups if exam.get("max_follow_ups") is None else int(exam["max_follow_ups"])),
             course_content_dir=FACULTY_COURSE_STORAGE / course_id / "materials",
             vector_db_path=FACULTY_INDEX_STORAGE / course_id / "qdrant",
         )
@@ -158,6 +178,14 @@ class FacultyAssessmentManager:
     def engine_for_session(
         self, session_id: str, student_id: int | None = None
     ) -> AssessmentEngine:
+        session = self.session_for_student(session_id, student_id)
+        exam_id = session.get("exam_id")
+        if not exam_id:
+            raise ValueError("This session is not linked to a published faculty exam.")
+        return self.engine_for_exam(str(exam_id))
+
+    def session_for_student(self, session_id: str, student_id: int | None = None) -> dict:
+        """Authorize recording access without opening the course's search index."""
         session = self.sessions.get(session_id)
         recorded_student_id = session.get("student_id")
         if (
@@ -166,7 +194,4 @@ class FacultyAssessmentManager:
             and int(recorded_student_id) != int(student_id)
         ):
             raise PermissionError("This assessment session belongs to another student.")
-        exam_id = session.get("exam_id")
-        if not exam_id:
-            raise ValueError("This session is not linked to a published faculty exam.")
-        return self.engine_for_exam(str(exam_id))
+        return session

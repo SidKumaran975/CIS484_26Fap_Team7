@@ -7,11 +7,17 @@ class RubricCriterion(BaseModel):
     id: str
     description: str
     required: bool = True
+    scope: Literal["question"] | None = None
+    rating_descriptions: dict[str, str] | None = None
+    met: str = ""
+    partial: str = ""
+    accepted_variations: str = ""
 
 
 class Question(BaseModel):
     id: str
     prompt: str
+    spoken_prompt: str | None = None
     objectives: list[str] = Field(default_factory=list)
     rubric: list[RubricCriterion]
 
@@ -69,6 +75,7 @@ class Evaluation(BaseModel):
     uncertainty: Literal["low", "medium", "high"]
     uncertainty_reason: str = ""
     suggested_follow_up: str = ""
+    follow_up_essential_question: str = ""
     citations: list[Citation] = Field(default_factory=list)
 
 

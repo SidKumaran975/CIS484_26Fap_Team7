@@ -1,10 +1,12 @@
+import logging
 import os
 import sys
 import uuid
+import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from faster_whisper import WhisperModel
 from pydantic import BaseModel
@@ -25,6 +27,7 @@ from rag.faculty import (
     require_portal_user,
 )
 from rag.media import MediaGenerator
+from rag.recordings import FullRecordingStore, timestamp
 
 RECORDINGS_DIR = Path(
     os.environ.get("RECORDINGS_DIR", APP_DIR / "recordings")
@@ -45,17 +48,38 @@ async def lifespan(app: FastAPI):
             app.state.manager = FacultyAssessmentManager(settings)
             app.state.media = MediaGenerator(settings)
         with run.stage("whisper_model_load"):
-            app.state.whisper = WhisperModel(
-                os.environ.get("WHISPER_MODEL", "base.en"),
-                device=os.environ.get("WHISPER_DEVICE", "cpu"),
-                compute_type=os.environ.get("WHISPER_COMPUTE_TYPE", "int8"),
+            model = os.environ.get("WHISPER_MODEL", "base.en")
+            requested = os.environ.get("WHISPER_DEVICE", "auto")
+            device = requested
+            if requested == "auto":
+                import ctranslate2
+                device = "cuda" if ctranslate2.get_cuda_device_count() else "cpu"
+            precision = os.environ.get(
+                "WHISPER_COMPUTE_TYPE", "int8_float16" if device == "cuda" else "int8"
             )
+            try:
+                app.state.whisper = WhisperModel(model, device=device, compute_type=precision)
+            except (RuntimeError, ValueError) as exc:
+                if requested != "auto" or device != "cuda":
+                    raise
+                logging.getLogger(__name__).warning("Whisper CUDA initialization failed: %s", exc)
+                device, precision = "cpu", "int8"
+                app.state.whisper = WhisperModel(model, device=device, compute_type=precision)
+            run.add_metric("whisper_device", device)
+            run.add_metric("whisper_precision", precision)
     yield
     app.state.manager.close()
     app.state.analytics.close()
 
 
 app = FastAPI(title="Capstone Oral Assessment", lifespan=lifespan)
+
+@app.get("/accessibility/assets/{filename}")
+def accessibility_asset(filename: str):
+    if filename not in {"accessibility.css", "accessibility.js", "portal-theme.css"}:
+        raise HTTPException(404, "Asset not found")
+    return FileResponse(ROOT_DIR / "settings-and-accessibility" / filename, media_type="text/javascript" if filename.endswith(".js") else "text/css")
+
 
 
 def require_admin(provided_token: str | None, settings: Settings) -> None:
@@ -64,7 +88,17 @@ def require_admin(provided_token: str | None, settings: Settings) -> None:
 
 
 def transcribe_audio(model: WhisperModel, audio_path: Path) -> str:
-    segments, _ = model.transcribe(str(audio_path), language="en")
+    # Short student recordings often include leading/trailing silence. VAD
+    # avoids decoding that silence, while disabling cross-segment text context
+    # reduces Whisper's tendency to repeat or invent phrases in quiet audio.
+    segments, _ = model.transcribe(
+        str(audio_path),
+        language="en",
+        beam_size=3,
+        condition_on_previous_text=False,
+        vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 500},
+    )
     return " ".join(segment.text.strip() for segment in segments).strip()
 
 
@@ -108,6 +142,11 @@ def admin_page(request: Request):
         f"{request.url.scheme}://{request.url.hostname}:{FACULTY_PORT}/",
         status_code=303,
     )
+
+
+@app.get('/session-recording.js')
+def recording_script():
+    return FileResponse(APP_DIR / 'session-recording.js', media_type='text/javascript')
 
 
 @app.get("/health")
@@ -157,6 +196,7 @@ def analytics_runs(
 
 class StartSessionRequest(BaseModel):
     exam_id: str
+    consent_acknowledged: bool = False
 
 
 @app.get("/api/exams")
@@ -165,7 +205,9 @@ def published_exams(_user: dict = Depends(require_portal_student)):
 
 
 @app.post("/api/sessions")
-def start_session(body: StartSessionRequest, user: dict = Depends(require_portal_student)):
+def start_session(body: StartSessionRequest, background_tasks: BackgroundTasks, user: dict = Depends(require_portal_student)):
+    if not body.consent_acknowledged:
+        raise HTTPException(400, "Exam recording and AI usage acknowledgments are required")
     engine = None
     try:
         engine = app.state.manager.engine_for_exam(body.exam_id)
@@ -179,7 +221,10 @@ def start_session(body: StartSessionRequest, user: dict = Depends(require_portal
                 question_id=response["question_id"],
             )
             with run.stage("examiner_media"):
-                return add_media(response, app.state.media, "prompt", engine.examiner)
+                response = add_media(response, app.state.media, "prompt", engine.examiner)
+                retain_question_video(response, engine.sessions)
+                background_tasks.add_task(engine.evaluator.warm_up)
+                return response
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except KeyError as exc:
@@ -193,8 +238,12 @@ def start_session(body: StartSessionRequest, user: dict = Depends(require_portal
 
 @app.post("/api/answers")
 async def submit_answer(
+    background_tasks: BackgroundTasks,
     session_id: str = Form(...),
     audio: UploadFile = File(...),  # noqa: B008 - FastAPI dependency marker
+    response_start: str = Form(...),
+    response_end: str = Form(...),
+    interaction_id: str = Form(...),
     user: dict = Depends(require_portal_student),
 ):
     settings: Settings = app.state.settings
@@ -214,7 +263,23 @@ async def submit_answer(
             "assessment_turn", session_id=session_id
         ) as run:
             run.add_metric("audio_bytes", len(payload))
-            recording_path = RECORDINGS_DIR / f"{uuid.uuid4()}.webm"
+            engine = await run_in_threadpool(
+                app.state.manager.engine_for_session, session_id, user["id"]
+            )
+            start, end = timestamp(response_start), timestamp(response_end)
+            with engine.sessions._connection() as c:
+                active = c.execute('SELECT InteractionID FROM INTERACTION WHERE SessionID=? AND Evaluation IS NULL',(session_id,)).fetchone()
+                if not active or active[0] != interaction_id:
+                    raise ValueError('This answer does not belong to the active interaction')
+                full = c.execute('SELECT RecordingStatus FROM RECORDING WHERE RecordingID=?',(session_id,)).fetchone()
+                status = c.execute('SELECT SessionStatus FROM "SESSION" WHERE SessionID=?',(session_id,)).fetchone()
+                if not full or full[0] != 'recording' or status[0] != 'active':
+                    raise ValueError('Full session recording must be active before answering')
+            audio_format = content_type.split(';')[0].strip().lower()
+            suffix = {'audio/webm':'.webm','audio/ogg':'.ogg','audio/wav':'.wav',
+                      'audio/x-wav':'.wav','audio/mpeg':'.mp3','audio/mp4':'.m4a',
+                      'audio/flac':'.flac'}.get(audio_format,'.audio')
+            recording_path = RECORDINGS_DIR / f"{uuid.uuid4()}{suffix}"
             recording_path.write_bytes(payload)
             with run.stage("speech_to_text"):
                 transcript = await run_in_threadpool(
@@ -222,17 +287,27 @@ async def submit_answer(
                 )
             run.add_metric("transcript_words", len(transcript.split()))
             with run.stage("assessment_engine"):
-                engine = app.state.manager.engine_for_session(session_id, user["id"])
                 run.add_metric("exam_id", engine.exam_id)
                 run.add_metric("course_id", engine.assessment.course_id)
                 response = await run_in_threadpool(
-                    engine.submit_response, session_id, transcript
+                    engine.submit_response, session_id, transcript,
+                    {"path": str(recording_path), "format": audio_format, "start_time":start,"end_time":end,"interaction_id":interaction_id},
                 )
             run.set_context(question_id=response["question_id"])
             with run.stage("examiner_media"):
-                response = await run_in_threadpool(
-                    add_media, response, app.state.media, "next_prompt", engine.examiner
-                )
+                if (not response["completed"] and response["action"] in {"probe", "clarify", "deepen"}
+                        and app.state.settings.media_mode == "avatar"
+                        and os.environ.get("FOLLOW_UP_PLAYBACK", "audio_first") == "audio_first"):
+                    url = await run_in_threadpool(
+                        app.state.media.generate, response["next_prompt"], engine.examiner, speech_only=True
+                    )
+                    response.update(media_url=url, media_error=None, replay_video_url=url[:-4] + ".mp4")
+                    background_tasks.add_task(prepare_replay, response.copy(), engine.examiner, engine.sessions)
+                else:
+                    response = await run_in_threadpool(
+                        add_media, response, app.state.media, "next_prompt", engine.examiner
+                    )
+                    retain_question_video(response, engine.sessions)
             return response
     except KeyError as exc:
         raise HTTPException(
@@ -246,12 +321,85 @@ async def submit_answer(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     finally:
         if engine is not None:
-            engine.close()
-        if not settings.retain_audio:
-            if "recording_path" in locals():
-                recording_path.unlink(missing_ok=True)
+            await run_in_threadpool(engine.close)
 
 
+def prepare_replay(response, examiner, sessions):
+    try:
+        with app.state.analytics.run("follow_up_video", session_id=response["session_id"]):
+            response["media_url"] = app.state.media.generate(response["next_prompt"], examiner)
+            retain_question_video(response, sessions)
+    except Exception:
+        logging.getLogger(__name__).exception("Could not prepare follow-up video for replay")
+
+
+def retain_question_video(response, sessions):
+    """Keep an audit copy separate from the regenerable media cache."""
+    url = response.get('media_url')
+    interaction_id = response.get('interaction_id')
+    if not url or not interaction_id:
+        return
+    source = app.state.settings.media_dir / Path(url).name
+    if source.suffix != '.mp4':
+        return
+    destination = RECORDINGS_DIR / response['session_id'] / (interaction_id + '.mp4')
+    destination.parent.mkdir(parents=True,exist_ok=True)
+    shutil.copy2(source,destination)
+    sessions.question_media(response['session_id'], str(destination), interaction_id=interaction_id)
+
+
+class RecordingEvent(BaseModel):
+    event: str
+    timestamp: str
+    interaction_id: str | None = None
+    chunk_count: int = 0
+
+
+@app.post('/api/sessions/{session_id}/recording-events')
+def recording_event(session_id: str, body: RecordingEvent, user: dict = Depends(require_portal_student)):
+    try:
+        app.state.manager.session_for_student(session_id,user['id'])
+        sessions = app.state.manager.sessions
+        store = FullRecordingStore(sessions.path, RECORDINGS_DIR)
+        if body.event == 'recording_start':
+            store.start(session_id,body.timestamp)
+        elif body.event in ('question_start','question_end'):
+            with sessions._connection() as c:
+                active = c.execute('SELECT RecordingStatus FROM RECORDING WHERE RecordingID=?',(session_id,)).fetchone()
+                if not active or active[0] != 'recording':
+                    raise ValueError('Full session recording must be active before question playback')
+            sessions.timing_event(session_id,body.interaction_id,body.event,timestamp(body.timestamp))
+        elif body.event in ('recording_end','recording_interrupted'):
+            store.finish(session_id,body.chunk_count,body.timestamp,body.event == 'recording_interrupted')
+        else:
+            raise ValueError('Unknown recording event')
+        return {'ok':True}
+    except PermissionError as exc:
+        raise HTTPException(403,str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(404,'Session not found') from exc
+    except ValueError as exc:
+        raise HTTPException(400,str(exc)) from exc
+
+
+@app.post('/api/sessions/{session_id}/recording-chunks/{index}')
+async def recording_chunk(session_id: str, index: int, video: UploadFile = File(...), user: dict = Depends(require_portal_student)):
+    try:
+        await run_in_threadpool(app.state.manager.session_for_student,session_id,user['id'])
+        payload = await video.read(32 * 1024 * 1024 + 1)
+        if len(payload) > 32 * 1024 * 1024:
+            raise HTTPException(413,'Recording segment is too large')
+        await run_in_threadpool(FullRecordingStore(app.state.manager.sessions.path,RECORDINGS_DIR).chunk,session_id,index,payload)
+        return {'ok':True}
+    except PermissionError as exc:
+        raise HTTPException(403,str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(404,'Session not found') from exc
+    except ValueError as exc:
+        raise HTTPException(400,str(exc)) from exc
+
+
+@app.head("/api/media/{filename}")
 @app.get("/api/media/{filename}")
 def serve_media(filename: str):
     media_dir = app.state.settings.media_dir.resolve()

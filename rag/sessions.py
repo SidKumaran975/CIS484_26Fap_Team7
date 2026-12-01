@@ -5,6 +5,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from .database import initialize_database, connect
 
 
 class SessionStore:
@@ -15,11 +16,7 @@ class SessionStore:
         self._initialize()
 
     def _connect(self):
-        connection = sqlite3.connect(self.path)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA busy_timeout = 5000")
-        return connection
+        return connect(self.path)
 
     @contextmanager
     def _connection(self):
@@ -31,70 +28,7 @@ class SessionStore:
             connection.close()
 
     def _initialize(self) -> None:
-        with self._connection() as connection:
-            connection.executescript("""
-                CREATE TABLE IF NOT EXISTS assessment_sessions (
-                    id TEXT PRIMARY KEY,
-                    course_id TEXT NOT NULL,
-                    exam_id TEXT,
-                    student_id INTEGER,
-                    student_username TEXT,
-                    student_name TEXT,
-                    question_index INTEGER NOT NULL DEFAULT 0,
-                    follow_up_count INTEGER NOT NULL DEFAULT 0,
-                    completed INTEGER NOT NULL DEFAULT 0,
-                    current_prompt TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    completed_at TEXT
-                );
-                CREATE TABLE IF NOT EXISTS assessment_turns (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    question_id TEXT NOT NULL,
-                    turn_number INTEGER NOT NULL,
-                    prompt TEXT NOT NULL,
-                    transcript TEXT NOT NULL,
-                    evaluation_json TEXT NOT NULL,
-                    retrieved_json TEXT NOT NULL,
-                    action TEXT NOT NULL,
-                    next_prompt TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY(session_id) REFERENCES assessment_sessions(id)
-                );
-            """)
-            session_columns = {
-                row[1]
-                for row in connection.execute("PRAGMA table_info(assessment_sessions)")
-            }
-            session_migrations = {
-                "exam_id": "TEXT",
-                "student_id": "INTEGER",
-                "student_username": "TEXT",
-                "student_name": "TEXT",
-                "current_prompt": "TEXT NOT NULL DEFAULT ''",
-                "completed_at": "TEXT",
-            }
-            for column, declaration in session_migrations.items():
-                if column not in session_columns:
-                    connection.execute(
-                        f"ALTER TABLE assessment_sessions ADD COLUMN {column} {declaration}"
-                    )
-            turn_columns = {
-                row[1]
-                for row in connection.execute("PRAGMA table_info(assessment_turns)")
-            }
-            if "next_prompt" not in turn_columns:
-                connection.execute(
-                    "ALTER TABLE assessment_turns "
-                    "ADD COLUMN next_prompt TEXT NOT NULL DEFAULT ''"
-                )
-            connection.executescript("""
-                CREATE INDEX IF NOT EXISTS assessment_sessions_exam_created
-                    ON assessment_sessions(exam_id, created_at DESC);
-                CREATE INDEX IF NOT EXISTS assessment_turns_session_number
-                    ON assessment_turns(session_id, turn_number);
-            """)
+        initialize_database(self.path)
 
     def create(
         self,
@@ -128,6 +62,44 @@ class SessionStore:
             )
         return self.get(session_id)
 
+    def prepare_interaction(self, session_id, question_id, prompt, essential_question=None):
+        """Save the asked question on the exchange without adding bank entries."""
+        with self.lock, self._connection() as c:
+            pending = c.execute('SELECT InteractionID FROM INTERACTION WHERE SessionID=? AND Evaluation IS NULL', (session_id,)).fetchone()
+            if pending:
+                return pending[0]
+            session = c.execute('SELECT * FROM "SESSION" WHERE SessionID=?', (session_id,)).fetchone()
+            parent = (session['ExamID'] or 'legacy:' + session_id) + ':' + question_id
+            bank_question = c.execute('SELECT QuestionID FROM QUEST_ESS WHERE QuestionID=?', (parent,)).fetchone()
+            parent = bank_question[0] if bank_question else None
+            interaction_id = str(uuid.uuid4())
+            essential_text = essential_question or prompt
+            number = c.execute('SELECT count(*)+1 FROM INTERACTION WHERE SessionID=?',(session_id,)).fetchone()[0]
+            c.execute('''INSERT INTO INTERACTION(InteractionID,SessionID,QuestionID,ParentQuestionID,
+                ExternalQuestionID,EssentialQuestion,ActualQuestionTxt,SequenceNumber,StartTime,NextAction)
+                VALUES(?,?,?,?,?,?,?,?,?,'pending')''',
+                (interaction_id,session_id,parent,parent,question_id,essential_text,prompt,number,''))
+            return interaction_id
+
+    def question_media(self, session_id, path, interaction_id=None):
+        with self._connection() as c:
+            if interaction_id is None:
+                c.execute('UPDATE INTERACTION SET ActualQuestionVid=? WHERE SessionID=? AND Evaluation IS NULL', (path, session_id))
+            else:
+                c.execute('UPDATE INTERACTION SET ActualQuestionVid=? WHERE SessionID=? AND InteractionID=?', (path, session_id, interaction_id))
+
+    def timing_event(self, session_id, interaction_id, event, timestamp):
+        column = {'question_start':'StartTime','question_end':'QuestionEndTime'}[event]
+        with self._connection() as c:
+            row = c.execute('SELECT * FROM INTERACTION WHERE InteractionID=? AND SessionID=?',(interaction_id,session_id)).fetchone()
+            if row is None or row['Evaluation'] is not None:
+                raise ValueError('This interaction is not active')
+            if event == 'question_end' and not row['StartTime']:
+                raise ValueError('Question playback has not started')
+            if event == 'question_end' and timestamp < row['StartTime']:
+                raise ValueError('Question end precedes question start')
+            c.execute(f'UPDATE INTERACTION SET {column}=? WHERE InteractionID=? AND coalesce({column},\'\')=\'\'',(timestamp,interaction_id))
+
     def get(self, session_id: str) -> dict:
         with self._connection() as connection:
             row = connection.execute(
@@ -136,6 +108,11 @@ class SessionStore:
         if row is None:
             raise KeyError(session_id)
         return dict(row)
+
+    def exchanges_for_question(self, session_id: str, question_id: str) -> list[dict[str, str]]:
+        with self._connection() as connection:
+            rows = connection.execute("SELECT prompt, transcript FROM assessment_turns WHERE session_id=? AND question_id=? ORDER BY turn_number", (session_id, question_id)).fetchall()
+        return [{"question": row["prompt"], "answer": row["transcript"]} for row in rows]
 
     def transcripts_for_question(self, session_id: str, question_id: str) -> list[str]:
         with self._connection() as connection:
@@ -159,51 +136,70 @@ class SessionStore:
         follow_up_count: int,
         completed: bool,
         next_prompt: str = "",
+        recording: dict | None = None,
     ) -> str:
         """Save the audit turn and session progress in one transaction."""
         turn_id = str(uuid.uuid4())
         now = datetime.now(timezone.utc).isoformat()
         with self.lock, self._connection() as connection:
+            pending = connection.execute('SELECT * FROM INTERACTION WHERE SessionID=? AND Evaluation IS NULL',(session_id,)).fetchone()
+            if recording and recording.get('interaction_id') and (not pending or pending['InteractionID'] != recording['interaction_id']):
+                raise ValueError('This interaction has already been answered')
+            if recording and recording.get('end_time'):
+                now = max(now, recording['end_time'])
+            if pending:
+                turn_id = pending['InteractionID']
             row = connection.execute(
                 "SELECT COUNT(*) AS count FROM assessment_turns WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
-            connection.execute(
-                "INSERT INTO assessment_turns "
-                "(id, session_id, question_id, turn_number, prompt, transcript, "
-                "evaluation_json, retrieved_json, action, next_prompt, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    turn_id,
-                    session_id,
-                    question_id,
-                    int(row["count"]) + 1,
-                    prompt,
-                    transcript,
-                    json.dumps(evaluation),
-                    json.dumps(retrieved),
-                    action,
-                    next_prompt,
-                    now,
-                ),
-            )
+            if not pending:
+                self._insert_legacy_turn(connection, turn_id, session_id, question_id, prompt, transcript, evaluation, retrieved, action, next_prompt, now, int(row['count'])+1)
+            else:
+                if recording and (not pending['StartTime'] or not pending['QuestionEndTime']):
+                    raise ValueError('Question playback timestamps are required')
+                connection.execute('''INSERT OR IGNORE INTO RECORDING(RecordingID,SessionID,StartTime) SELECT SessionID,SessionID,StartTime FROM "SESSION" WHERE SessionID=?''',(session_id,))
+                connection.execute('INSERT INTO CLIP_RESP(RespClip,InteractionID,Recording) VALUES(?,?,?)',(turn_id,turn_id,session_id))
+                connection.execute('INSERT INTO CLIP_TRANS VALUES(?,?,?)',(turn_id,turn_id,transcript))
+                connection.execute('''UPDATE INTERACTION SET Evaluation=?,PickedTransID=?,NextAction=?,NextPrompt=?,RetrievedJSON=?,EndTime=? WHERE InteractionID=?''',
+                    (json.dumps(evaluation),turn_id,action,next_prompt,json.dumps(retrieved),now,turn_id))
+            connection.execute('UPDATE CLIP_RESP SET EndTime=? WHERE RespClip=?',(now,turn_id))
+            if recording:
+                start, end = recording.get('start_time'), recording.get('end_time')
+                if start and end and (end < start or (pending and start < pending['QuestionEndTime'])):
+                    raise ValueError('Response timestamps are out of order')
+                connection.execute('''UPDATE CLIP_RESP SET AudioFilePath=?,Duration=?,FileFormat=?,StartTime=?,EndTime=coalesce(?,EndTime) WHERE RespClip=?''',
+                    (recording['path'],recording.get('duration'),recording.get('format'),start,end,turn_id))
             connection.execute(
                 "UPDATE assessment_sessions SET question_index = ?, "
                 "follow_up_count = ?, completed = ?, current_prompt = ?, "
                 "updated_at = ?, completed_at = CASE WHEN ? THEN ? ELSE completed_at END "
                 "WHERE id = ?",
-                (
-                    question_index,
-                    follow_up_count,
-                    int(completed),
-                    next_prompt,
-                    now,
-                    int(completed),
-                    now,
-                    session_id,
-                ),
+                (question_index,follow_up_count,int(completed),next_prompt,now,int(completed),now,session_id),
             )
         return turn_id
+
+    @staticmethod
+    def _insert_legacy_turn(connection, turn_id, session_id, question_id, prompt, transcript, evaluation, retrieved, action, next_prompt, now, number):
+        connection.execute(
+            "INSERT INTO assessment_turns "
+            "(id, session_id, question_id, turn_number, prompt, transcript, "
+            "evaluation_json, retrieved_json, action, next_prompt, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                turn_id,
+                session_id,
+                question_id,
+                number,
+                prompt,
+                transcript,
+                json.dumps(evaluation),
+                json.dumps(retrieved),
+                action,
+                next_prompt,
+                now,
+            ),
+        )
 
     def list_for_exams(self, exam_ids: list[str], limit: int = 50) -> list[dict]:
         """Return recent transcripts for the requested exams.
@@ -225,9 +221,15 @@ class SessionStore:
             output = []
             for session_row in sessions:
                 turns = connection.execute(
-                    "SELECT question_id, turn_number, prompt, transcript, action, "
-                    "next_prompt, created_at FROM assessment_turns "
-                    "WHERE session_id = ? ORDER BY turn_number",
+                    "SELECT t.question_id, t.turn_number, t.prompt, t.transcript, t.action, "
+                    "t.next_prompt, t.created_at, r.RecordingID AS recording_id, "
+                    "r.FileFormat AS recording_format, r.Duration AS recording_duration, "
+                    "i.Evaluation, i.EssentialQuestion essential_question, i.StartTime, i.QuestionEndTime, i.EndTime, "
+                    "clip.StartTime response_start,clip.EndTime response_end,i.ActualQuestionVid,i.InteractionID "
+                    "FROM assessment_turns t LEFT JOIN RESP_REC r ON r.ResponseID=t.id "
+                    "JOIN INTERACTION i ON i.InteractionID=t.id "
+                    "LEFT JOIN CLIP_RESP clip ON clip.InteractionID=i.InteractionID "
+                    "WHERE t.session_id = ? ORDER BY t.turn_number",
                     (session_row["id"],),
                 ).fetchall()
                 messages = []
@@ -240,6 +242,10 @@ class SessionStore:
                                 "timestamp": str(turn["created_at"]),
                                 "question_id": str(turn["question_id"]),
                                 "turn_number": int(turn["turn_number"]),
+                                "essential_question": turn['essential_question'],
+                                "start_time": turn['StartTime'],
+                                "question_end_time": turn['QuestionEndTime'],
+                                "video_url": f"/api/question-videos/{turn['InteractionID']}" if turn['ActualQuestionVid'] else None,
                             },
                             {
                                 "speaker": "student",
@@ -248,12 +254,26 @@ class SessionStore:
                                 "question_id": str(turn["question_id"]),
                                 "turn_number": int(turn["turn_number"]),
                                 "action": str(turn["action"]),
+                                "evaluation": json.loads(turn['Evaluation'] or '{}'),
+                                "start_time": turn['response_start'],
+                                "end_time": turn['response_end'],
+                                "interaction_end_time": turn['EndTime'],
+                                "recording": {
+                                    "id": turn["recording_id"],
+                                    "url": f"/api/recordings/{turn['recording_id']}",
+                                    "format": turn["recording_format"],
+                                    "duration": turn["recording_duration"],
+                                } if turn["recording_id"] else None,
                             },
                         ]
                     )
                 item = dict(session_row)
                 item["completed"] = bool(item["completed"])
+                item['status'] = connection.execute('SELECT SessionStatus FROM "SESSION" WHERE SessionID=?',(session_row['id'],)).fetchone()[0]
                 item["messages"] = messages
                 item["turn_count"] = len(turns)
+                recordings = connection.execute('SELECT RecordingID,StartTime,EndTime,RecordingStatus,RecordingPath FROM RECORDING WHERE SessionID=?',(session_row['id'],)).fetchall()
+                item['recordings'] = [{'id':r['RecordingID'],'start_time':r['StartTime'],'end_time':r['EndTime'],'status':r['RecordingStatus'],
+                    'url':f"/api/full-recordings/{r['RecordingID']}" if r['RecordingPath'] else None} for r in recordings]
                 output.append(item)
         return output

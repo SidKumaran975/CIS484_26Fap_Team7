@@ -22,6 +22,9 @@ Pipeline position (matches the team's "Models used" table):
     The student side (avatar: XTTS v2 -> Wav2Lip, answers: Faster Whisper) reads from there.
 """
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 import io
 import json
 import random
@@ -38,27 +41,34 @@ from typing import Optional
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 import auth
 from auth import current_user, home_for, require_faculty, require_user
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from rag.analytics import AnalyticsStore, record_ollama_call
+from rag.attainment_metrics import CREATE_METRICS, MAX_BYTES, append_metrics, latest_metrics, parse_metrics
+from rag.config import Settings
+from rag.evaluator import Evaluator
+from rag.rubric import ExamCriterion, parse_rubric_csv
+from rag.media import MediaGenerator
 from rag.index import CourseIndex
 from rag.profiles import profile_paths, save_profile
-from rag.question_import import parse_question_file
+from rag.question_import import match_question_rubrics, parse_question_file, parse_question_xlsx
 from rag.sessions import SessionStore
+from rag.database import database_path, initialize_database, connect, update_existing_questions, save_avatar, save_publication, read_publication
 
 # ================= CONFIG (override with environment variables) =================
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3")       # same tag as the team's table
-NUM_CTX = int(os.getenv("NUM_CTX", "8192"))              # Llama 3 8B max. Ollama's own default is smaller.
+NUM_CTX = int(os.getenv("NUM_CTX", "4096"))              # leaves room for two parallel requests
+NUM_PREDICT = int(os.getenv("NUM_PREDICT", "512"))
 TEMPERATURE = float(os.getenv("TEMPERATURE", "0.7"))
 LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "300"))     # seconds per call; local CPU runs are slow
 PORT = int(os.getenv("PORT", "8001"))   # 8000 is taken by speech-to-text/app.py
@@ -67,11 +77,14 @@ CORS_ORIGINS = [o for o in os.getenv("CORS_ORIGINS", "").split(",") if o]  # emp
 
 CHUNK_CHARS = 1500          # ~375 tokens per chunk
 CHUNKS_PER_QUESTION = 3     # ~1.1K tokens of material per prompt, well inside 8K
+QUESTION_GENERATION_CONCURRENCY = max(
+    1, int(os.getenv("QUESTION_GENERATION_CONCURRENCY", "2"))
+)
 MAX_UPLOAD_MB = 25
 ALLOWED_EXT = {".pdf", ".docx", ".pptx", ".txt", ".md"}
 
 BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = Path(os.getenv("DB_PATH", BASE_DIR / "exam_builder.db")).resolve()
+DB_PATH = database_path()
 EXAMS_DIR = Path(os.getenv("FACULTY_EXAMS_DIR", BASE_DIR / "exams")).resolve()
 COURSE_STORAGE_DIR = Path(
     os.getenv("FACULTY_COURSE_STORAGE", ROOT_DIR / "runtime" / "faculty-courses")
@@ -79,12 +92,8 @@ COURSE_STORAGE_DIR = Path(
 COURSE_INDEX_DIR = Path(
     os.getenv("FACULTY_INDEX_STORAGE", ROOT_DIR / "runtime" / "faculty-indexes")
 ).resolve()
-ANALYTICS_DB_PATH = Path(
-    os.getenv("ANALYTICS_DB_PATH", ROOT_DIR / "runtime" / "analytics.sqlite3")
-).resolve()
-SESSION_DB_PATH = Path(
-    os.getenv("SESSION_DB_PATH", ROOT_DIR / "runtime" / "sessions.sqlite3")
-).resolve()
+ANALYTICS_DB_PATH = DB_PATH
+SESSION_DB_PATH = DB_PATH
 EMBED_MODEL = os.getenv("RAG_EMBED_MODEL", "nomic-embed-text")
 ANALYTICS_BASE_WATTS = float(os.getenv("ANALYTICS_BASE_WATTS", "30"))
 STATIC_PAGE = BASE_DIR / "index.html"   # same layout as speech-to-text/
@@ -98,48 +107,13 @@ TRANSCRIPTS = SessionStore(SESSION_DB_PATH)
 
 # ================= DATABASE (SQLite, no setup needed) =================
 def db():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=5000")
-    return conn
-
-
-def _add_column(c, table: str, column: str, decl: str) -> None:
-    """Tiny migration helper: add a column to an existing database if it's missing."""
-    cols = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
-    if column not in cols:
-        c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+    return connect(DB_PATH)
 
 
 def init_db():
+    initialize_database(DB_PATH)
     with db() as c:
-        c.executescript("""
-        CREATE TABLE IF NOT EXISTS courses (
-            id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL,
-            term TEXT, created_at TEXT);
-        CREATE TABLE IF NOT EXISTS materials (
-            id TEXT PRIMARY KEY, filename TEXT, uploaded_at TEXT, characters INTEGER);
-        CREATE TABLE IF NOT EXISTS chunks (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, material_id TEXT, idx INTEGER, text TEXT,
-            FOREIGN KEY (material_id) REFERENCES materials(id));
-        CREATE TABLE IF NOT EXISTS exams (
-            id TEXT PRIMARY KEY, course TEXT, title TEXT, settings TEXT, questions TEXT,
-            status TEXT, created_at TEXT, published_at TEXT);
-        """)
-        # Columns added when courses were introduced (keeps older databases working).
-        _add_column(c, "materials", "course_id", "TEXT")
-        _add_column(c, "materials", "size", "INTEGER")
-        _add_column(c, "materials", "relative_path", "TEXT")
-        _add_column(c, "materials", "storage_path", "TEXT")
-        _add_column(c, "exams", "course_id", "TEXT")
-        _add_column(c, "exams", "professor_id", "INTEGER")
-        _add_column(c, "exams", "media_version", "TEXT")
-        c.execute("""CREATE TABLE IF NOT EXISTS professor_media (
-            user_id INTEGER PRIMARY KEY REFERENCES users(id),
-            version TEXT NOT NULL, updated_at TEXT NOT NULL)""")
-        c.execute("CREATE INDEX IF NOT EXISTS idx_materials_course ON materials(course_id)")
-        c.execute("CREATE INDEX IF NOT EXISTS idx_exams_course ON exams(course_id)")
-        c.execute("CREATE INDEX IF NOT EXISTS idx_chunks_material ON chunks(material_id)")
+        c.execute(CREATE_METRICS)
 
 
 init_db()
@@ -305,7 +279,11 @@ async def ask_llama(prompt: str) -> dict:
         "model": OLLAMA_MODEL,
         "format": "json",                         # forces valid JSON from Llama 3
         "stream": False,
-        "options": {"num_ctx": NUM_CTX, "temperature": TEMPERATURE},
+        "options": {
+            "num_ctx": NUM_CTX,
+            "num_predict": NUM_PREDICT,
+            "temperature": TEMPERATURE,
+        },
         "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
     }
     try:
@@ -378,6 +356,7 @@ class GenerateRequest(BaseModel):
     styles: list[str] = ["conceptual"]
     focus_topics: list[str] = []
     include_follow_ups: bool = True
+    max_follow_ups: int | None = Field(default=None, ge=0, le=20)
 
 
 class RegenerateRequest(GenerateRequest):
@@ -386,6 +365,20 @@ class RegenerateRequest(GenerateRequest):
 
 class PublishRequest(GenerateRequest):
     questions: list[dict]
+
+    @field_validator("questions")
+    @classmethod
+    def validate_question_rubrics(cls, questions):
+        adapter = TypeAdapter(list[ExamCriterion])
+        for question in questions:
+            if "rubric" in question:
+                question["rubric"] = [c.model_dump() for c in adapter.validate_python(question["rubric"])]
+            if "attainment_rubric" in question:
+                ratings = question["attainment_rubric"]
+                if (not isinstance(ratings, dict) or set(ratings) != {"met", "partial", "not_met"}
+                        or any(not isinstance(v, str) or not v.strip() or len(v) > 500 for v in ratings.values())):
+                    raise ValueError("Each question rubric needs three descriptions of 1 to 500 characters.")
+        return questions
 
 
 # ================= OWNERSHIP HELPERS =================
@@ -435,6 +428,13 @@ def now() -> str:
 
 # ================= APP + PAGES =================
 app = FastAPI(title="Faculty Exam Builder")
+
+@app.get("/accessibility/assets/{filename}")
+def accessibility_asset(filename: str):
+    if filename not in {"accessibility.css", "accessibility.js", "portal-theme.css"}:
+        raise HTTPException(404, "Asset not found")
+    return FileResponse(ROOT_DIR / "settings-and-accessibility" / filename, media_type="text/javascript" if filename.endswith(".js") else "text/css")
+
 if CORS_ORIGINS:   # only needed if the page is hosted somewhere other than this server
     app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"])
 app.include_router(auth.router)
@@ -484,6 +484,37 @@ def analytics_runs(limit: int = 50, user: dict = Depends(require_faculty)):
     return {"runs": ANALYTICS.recent_runs(limit)}
 
 
+# ---- Analytics drill-down: courses -> exams -> sessions -> attainment report ----
+@app.get("/api/analytics/courses")
+def analytics_courses(user: dict = Depends(require_faculty)):
+    from rag.course_reports import courses_for_faculty
+
+    with db() as connection:
+        return {"courses": courses_for_faculty(connection, user["id"])}
+
+
+@app.get("/api/analytics/courses/{course_id}/exams")
+def analytics_course_exams(course_id: str, user: dict = Depends(require_faculty)):
+    from rag.course_reports import exams_for_course
+
+    with db() as connection:
+        result = exams_for_course(connection, user["id"], course_id)
+    if result is None:
+        raise HTTPException(404, "Course not found.")
+    return result
+
+
+@app.get("/api/analytics/exams/{exam_id}/sessions")
+def analytics_exam_sessions(exam_id: str, user: dict = Depends(require_faculty)):
+    from rag.course_reports import sessions_for_exam
+
+    with db() as connection:
+        result = sessions_for_exam(connection, user["id"], exam_id)
+    if result is None:
+        raise HTTPException(404, "Exam not found.")
+    return result
+
+
 @app.get("/api/transcripts")
 def assessment_transcripts(
     limit: int = 50, user: dict = Depends(require_faculty)
@@ -509,7 +540,46 @@ def assessment_transcripts(
     return {"sessions": sessions}
 
 
+@app.get('/api/recordings/{recording_id}')
+def student_recording(recording_id: str, user: dict = Depends(require_faculty)):
+    """Serve audio only to the faculty member who owns the associated course."""
+    with db() as c:
+        row = c.execute('''SELECT r.AudioFilePath,r.FileFormat FROM RESP_REC r
+            JOIN RESPONSE response ON response.ResponseID=r.ResponseID
+            JOIN INTERACTION i ON i.InteractionID=response.InteractionID
+            JOIN "SESSION" s ON s.SessionID=i.SessionID
+            JOIN EXAM e ON e.ExamID=s.ExamID
+            JOIN COURSE course ON course.CourseID=e.CourseID
+            WHERE r.RecordingID=? AND course.UserID=? AND e.DeletedAt IS NULL''',
+            (recording_id,user['id'])).fetchone()
+    if not row or not Path(row['AudioFilePath']).is_file():
+        raise HTTPException(404,'Recording not found.')
+    path = Path(row['AudioFilePath'])
+    return FileResponse(path,media_type=row['FileFormat'] or 'application/octet-stream',
+                        filename=path.name,content_disposition_type='inline')
 # ================= ATTAINMENT REPORT =================
+@app.get('/api/full-recordings/{recording_id}')
+def full_session_recording(recording_id: str, user: dict = Depends(require_faculty)):
+    with db() as c:
+        row = c.execute('''SELECT r.RecordingPath FROM RECORDING r JOIN "SESSION" s USING(SessionID)
+            JOIN EXAM e USING(ExamID) JOIN COURSE course ON course.CourseID=e.CourseID
+            WHERE r.RecordingID=? AND course.UserID=? AND e.DeletedAt IS NULL''',(recording_id,user['id'])).fetchone()
+    if not row or not row[0] or not Path(row[0]).is_file():
+        raise HTTPException(404,'Full recording not found')
+    return FileResponse(row[0],media_type='video/webm',content_disposition_type='inline',filename='full-session.webm')
+
+
+@app.get('/api/question-videos/{interaction_id}')
+def question_video(interaction_id: str, user: dict = Depends(require_faculty)):
+    with db() as c:
+        row = c.execute('''SELECT i.ActualQuestionVid FROM INTERACTION i JOIN "SESSION" s USING(SessionID)
+            JOIN EXAM e USING(ExamID) JOIN COURSE course ON course.CourseID=e.CourseID
+            WHERE i.InteractionID=? AND course.UserID=? AND e.DeletedAt IS NULL''',(interaction_id,user['id'])).fetchone()
+    if not row or not row[0] or not Path(row[0]).is_file():
+        raise HTTPException(404,'Question video not found')
+    return FileResponse(row[0],media_type='video/mp4',content_disposition_type='inline',filename='question.mp4')
+
+
 @app.get("/reports/{session_id}")
 def attainment_report_page(request: Request):
     user = current_user(request)
@@ -523,7 +593,6 @@ def attainment_report_page(request: Request):
 @app.get("/api/reports/{session_id}")
 def attainment_report(session_id: str, user: dict = Depends(require_faculty)):
     """One student's attainment report, only for exams the professor owns."""
-    from rag.faculty import load_published_exam
     from rag.report import build_attainment_report, load_turns
 
     try:
@@ -540,10 +609,24 @@ def attainment_report(session_id: str, user: dict = Depends(require_faculty)):
     if not owned:
         raise HTTPException(404, "Report not found.")
     try:
-        exam, _ = load_published_exam(exam_id)
+        with db() as connection:
+            exam = read_publication(connection, exam_id)
     except KeyError:
         raise HTTPException(404, "The published exam for this report is missing.")
-    return build_attainment_report(exam, session, load_turns(TRANSCRIPTS, session_id))
+    report = build_attainment_report(exam, session, load_turns(TRANSCRIPTS, session_id))
+    with db() as connection:
+        recordings = connection.execute(
+            "SELECT RecordingID, StartTime, EndTime, RecordingStatus, RecordingPath "
+            "FROM RECORDING WHERE SessionID=? ORDER BY StartTime, RecordingID",
+            (session_id,),
+        ).fetchall()
+    report['recordings'] = [
+        {'id': row['RecordingID'], 'start_time': row['StartTime'],
+         'end_time': row['EndTime'], 'status': row['RecordingStatus'],
+         'url': f"/api/full-recordings/{row['RecordingID']}" if row['RecordingPath'] else None}
+        for row in recordings
+    ]
+    return report
 
 
 # ================= COURSES =================
@@ -649,6 +732,7 @@ async def upload_material(
                      VALUES (?,?,?,?,?,?,?,?)""",
                   (mid, upload_path.name, uploaded, len(text), course_id, len(data),
                    upload_path.as_posix(), str(storage_path)))
+        c.execute('UPDATE COURSE_DOC SET FileType=? WHERE DocumentID=?',(upload_path.suffix.lower(),mid))
         c.executemany("INSERT INTO chunks (material_id, idx, text) VALUES (?,?,?)",
                       [(mid, i, ch) for i, ch in enumerate(chunks)])
     return {"material_id": mid, "filename": upload_path.name, "relative_path": upload_path.as_posix(),
@@ -665,9 +749,7 @@ def delete_material(course_id: str, material_id: str, user: dict = Depends(requi
         ).fetchone()
         if not row:
             raise HTTPException(404, "Document not found.")
-        cur = c.execute("DELETE FROM materials WHERE id=? AND course_id=?", (material_id, course_id))
-        if cur.rowcount == 0:
-            raise HTTPException(404, "Document not found.")
+        c.execute("DELETE FROM materials WHERE id=? AND course_id=?", (material_id, course_id))
         c.execute("DELETE FROM chunks WHERE material_id=?", (material_id,))
         remaining = c.execute(
             "SELECT COUNT(*) FROM materials WHERE course_id=?", (course_id,)
@@ -703,11 +785,17 @@ async def rebuild_course_index(course_id: str, user: dict = Depends(require_facu
         run.add_metric("course_id", course_id)
         run.add_metric("course_code", course["code"])
         with run.stage("course_extraction_and_embedding"):
-            index = CourseIndex(course_index_dir(course_id), EMBED_MODEL)
-            try:
-                status = await run_in_threadpool(index.rebuild, material_dir, course_id)
-            finally:
-                index.close()
+            def rebuild():
+                # Construction waits for the cross-process Qdrant lock. Keep
+                # the entire lifecycle off the event loop so an earlier
+                # request can finish and release that lock.
+                index = CourseIndex(course_index_dir(course_id), EMBED_MODEL)
+                try:
+                    return index.rebuild(material_dir, course_id)
+                finally:
+                    index.close()
+
+            status = await run_in_threadpool(rebuild)
         run.add_metric("document_count", status["document_count"])
         run.add_metric("chunk_count", status["chunk_count"])
     return {**status, "ready": True}
@@ -733,8 +821,72 @@ def list_course_exams(course_id: str, user: dict = Depends(require_faculty)):
 @app.get("/api/exams/{exam_id}/edit")
 def open_exam_for_editing(exam_id: str, user: dict = Depends(require_faculty)):
     row = get_exam_row(exam_id, user)
+    with db() as c:
+        metrics = latest_metrics(c, exam_id)
     return {"exam_id": row["id"], "course_id": row["course_id"], "status": row["status"],
+            "attainment_metrics": metrics,
             "settings": json.loads(row["settings"] or "{}"), "questions": json.loads(row["questions"] or "[]")}
+
+
+@app.delete("/api/exams/{exam_id}")
+def delete_exam(exam_id: str, user: dict = Depends(require_faculty)):
+    get_exam_row(exam_id, user)
+    with db() as c:
+        c.execute("DELETE FROM exams WHERE id=?", (exam_id,))
+    return {"ok": True}
+
+
+@app.post("/api/exams/{exam_id}/rubric/preview")
+async def preview_rubric(exam_id: str, question_count: int = Form(..., ge=1, le=20), file: UploadFile = File(...), user: dict = Depends(require_faculty)):
+    get_exam_row(exam_id, user)
+    if Path(file.filename or "").suffix.lower() != ".csv":
+        raise HTTPException(415, "Upload a CSV rubric.")
+    data = await file.read(1024*1024+1)
+    if len(data)>1024*1024:
+        raise HTTPException(413, "CSV rubric exceeds 1 MB.")
+    try:
+        return {"criteria_by_question": parse_rubric_csv(data, question_count)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/templates/question-rubric.xlsx", dependencies=[Depends(require_faculty)])
+def question_rubric_template():
+    return FileResponse(BASE_DIR / "question-rubric.xlsx", filename="question-rubric.xlsx")
+
+
+@app.post("/api/exams/{exam_id}/question-rubrics/preview")
+async def preview_question_rubrics(exam_id: str, prompts: str = Form(...),
+                                   file: UploadFile = File(...), user: dict = Depends(require_faculty)):
+    get_exam_row(exam_id, user)
+    data = await file.read(MAX_UPLOAD_MB * 1024 * 1024 + 1)
+    if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(413, f"Question workbooks must be under {MAX_UPLOAD_MB} MB.")
+    try:
+        draft_prompts = TypeAdapter(dict[str, str]).validate_json(prompts)
+    except ValidationError as exc:
+        raise HTTPException(400, "The draft question list could not be read. Reopen the exam and try again.") from exc
+    try:
+        rows = await run_in_threadpool(parse_question_xlsx, data, file.filename or "")
+        return {"rubrics": match_question_rubrics(rows, draft_prompts)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/exams/{exam_id}/attainment-metrics")
+async def upload_attainment_metrics(exam_id: str, file: UploadFile = File(...), user: dict = Depends(require_faculty)):
+    get_exam_row(exam_id, user)
+    if Path(file.filename or "").suffix.lower() != ".csv":
+        raise HTTPException(415, "Choose a CSV file.")
+    data = await file.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise HTTPException(413, "The rubric CSV must be 64 KB or smaller.")
+    try:
+        rows = parse_metrics(data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    with db() as c:
+        return {"attainment_metrics": append_metrics(c, exam_id, rows)}
 
 
 @app.post("/api/exams/generate")
@@ -749,10 +901,36 @@ async def generate(s: GenerateRequest, user: dict = Depends(require_faculty)):
         run.add_metric("course_id", course["id"])
         run.add_metric("requested_questions", s.num_questions)
         run.add_metric("source_documents", len(s.material_ids))
-        for i, material in enumerate(groups):          # one Llama call per question = better grounding
-            with run.stage("question_generation"):
-                q = await generate_one(material, s, styles[i % len(styles)], [x["question"] for x in questions])
-            questions.append(q)
+        # Bound parallel requests so a local Ollama model can overlap work
+        # without creating one context per requested question at once.
+        semaphore = asyncio.Semaphore(QUESTION_GENERATION_CONCURRENCY)
+
+        async def generate_bounded(index, material):
+            async with semaphore:
+                with run.stage("question_generation"):
+                    return await generate_one(
+                        material, s, styles[index % len(styles)], []
+                    )
+
+        questions = await asyncio.gather(
+            *(generate_bounded(i, material) for i, material in enumerate(groups))
+        )
+
+        # Parallel calls cannot see each other's questions. Retry only a
+        # duplicate, preserving the previous sequential anti-duplication rule.
+        seen = []
+        for index, question in enumerate(questions):
+            normalized = " ".join(question["question"].casefold().split())
+            if normalized in seen:
+                with run.stage("question_generation_retry"):
+                    question = await generate_one(
+                        groups[index], s, styles[index % len(styles)],
+                        [item["question"] for item in questions[:index]] +
+                        [item["question"] for item in questions[index + 1:]],
+                    )
+                questions[index] = question
+                normalized = " ".join(question["question"].casefold().split())
+            seen.append(normalized)
         run.add_metric("generated_questions", len(questions))
     exam_id = "exam_" + uuid.uuid4().hex[:10]
     with db() as c:
@@ -769,6 +947,7 @@ async def import_questions(
     course_id: str = Form(...),
     title: str = Form(""),
     seconds_per_question: int = Form(180),
+    max_follow_ups: int | None = Form(None, ge=0, le=20),
     file: UploadFile = File(...),
     user: dict = Depends(require_faculty),
 ):
@@ -803,6 +982,7 @@ async def import_questions(
         course=course["code"],
         title=exam_title[:200],
         seconds_per_question=seconds_per_question,
+        max_follow_ups=max_follow_ups,
         material_ids=material_ids,
         num_questions=len(questions),
         include_follow_ups=any("follow_up" in question for question in questions),
@@ -855,10 +1035,12 @@ async def regenerate(exam_id: str, s: RegenerateRequest, user: dict = Depends(re
 def save_draft(exam_id: str, s: PublishRequest, user: dict = Depends(require_faculty)):
     """Save edits without publishing. Students keep seeing the last published version."""
     get_exam_row(exam_id, user)
+    questions_json = json.dumps(s.questions)
     with db() as c:
+        update_existing_questions(c, exam_id, questions_json)
         c.execute("UPDATE exams SET title=?, settings=?, questions=? WHERE id=?",
                   (s.title, GenerateRequest(**s.model_dump(exclude={"questions"})).model_dump_json(),
-                   json.dumps(s.questions), exam_id))
+                   questions_json, exam_id))
     return {"ok": True}
 
 
@@ -890,9 +1072,7 @@ async def upload_profile_media(
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     with db() as c:
-        c.execute("""INSERT INTO professor_media (user_id, version, updated_at) VALUES (?,?,?)
-            ON CONFLICT(user_id) DO UPDATE SET version=excluded.version, updated_at=excluded.updated_at""",
-            (user["id"], version, now()))
+        save_avatar(c, user["id"], version, now())
     return {"ok": True, "version": version}
 
 
@@ -911,8 +1091,40 @@ def preview_profile_media(kind: str, user: dict = Depends(require_faculty)):
                         headers={"Cache-Control": "private, no-store"})
 
 
+# The two portal services share the content-addressed media directory.
+PUBLISH_MEDIA = MediaGenerator(Settings())
+PUBLISH_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="prepare-exam")
+PUBLISH_LOCK = Lock()
+PUBLISH_JOBS = {}
+
+
+@app.get("/api/exams/{exam_id}/publication/{job_id}")
+def publication_progress(exam_id: str, job_id: str, user: dict = Depends(require_faculty)):
+    get_exam_row(exam_id, user)
+    with PUBLISH_LOCK:
+        job = PUBLISH_JOBS.get(exam_id)
+    if not job or job[0] != job_id:
+        raise HTTPException(404, "Preparation status expired. Reopen the exam to check its publication.")
+    future = job[1]
+    return future.result() if future.done() else {"status": "preparing"}
+
+
 @app.post("/api/exams/{exam_id}/publish")
-def publish(exam_id: str, s: PublishRequest, user: dict = Depends(require_faculty)):
+def publish(exam_id: str, s: PublishRequest, user: dict = Depends(require_faculty), background: bool = False):
+    get_exam_row(exam_id, user)
+    with PUBLISH_LOCK:
+        previous = PUBLISH_JOBS.get(exam_id)
+        if previous and not previous[1].done():
+            raise HTTPException(409, "This exam is already being prepared.")
+        job_id = uuid.uuid4().hex
+        future = PUBLISH_WORKER.submit(prepare_publication, exam_id, s, user)
+        PUBLISH_JOBS[exam_id] = (job_id, future)
+    if background:
+        return JSONResponse({"status": "preparing", "job_id": job_id}, status_code=202)
+    return future.result()
+
+
+def prepare_publication(exam_id: str, s: PublishRequest, user: dict):
     row = get_exam_row(exam_id, user)
     course = get_course(row["course_id"], user)
     if not s.questions:
@@ -935,23 +1147,52 @@ def publish(exam_id: str, s: PublishRequest, user: dict = Depends(require_facult
         "term": course["term"],
         "title": s.title,
         "seconds_per_question": s.seconds_per_question,
+        "max_follow_ups": s.max_follow_ups,
         "published_at": published,
         "professor_id": user["id"],
+        "prepared_media_mode": PUBLISH_MEDIA.settings.media_mode,
         "examiner": {"professor_id": user["id"], "media_version": profile["version"]} if profile else None,
         "questions": [
             {"id": q.get("id"), "question": q.get("question", ""), "key_points": q.get("key_points", []),
-             "follow_up": q.get("follow_up"), "source_file": q.get("source_file")}
+             "follow_up": q.get("follow_up"), "source_file": q.get("source_file"),
+             **({"attainment_rubric": q["attainment_rubric"]} if "attainment_rubric" in q else {}),
+             **({"rubric": q["rubric"]} if "rubric" in q else {})}
             for q in s.questions
         ],
     }
+    with db() as c:
+        exam["attainment_metrics"] = latest_metrics(c, exam_id)
+    reworder = Evaluator(Settings().evaluation_model)
+    with ANALYTICS.run("exam_media_preparation") as run:
+        run.add_metric("exam_id", exam_id)
+        run.add_metric("fixed_questions", len(exam["questions"]))
+        for number, question in enumerate(exam["questions"], start=1):
+            prompt = str(question["question"] or "").strip()
+            if not prompt:
+                raise HTTPException(400, f"Question {number} is empty.")
+            try:
+                with run.stage("prepare_question_media"):
+                    spoken = reworder.reword_question(prompt, [])
+                    question["spoken_prompt"] = spoken
+                    PUBLISH_MEDIA.generate(spoken, exam["examiner"])
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise HTTPException(503, f"Could not prepare question {number}: {exc}") from exc
     path = EXAMS_DIR / f"{exam_id}.json"
-    path.write_text(json.dumps(exam, indent=2))
     settings = GenerateRequest(**s.model_dump(exclude={"questions"}))
     settings.course = course["code"]
     with db() as c:
+        if not c.execute("SELECT 1 FROM exams WHERE id=?", (exam_id,)).fetchone():
+            raise HTTPException(404, "Exam was removed during preparation.")
+        questions_json = json.dumps(s.questions)
+        update_existing_questions(c, exam_id, questions_json)
         c.execute("UPDATE exams SET title=?, settings=?, questions=?, status='published', published_at=?, professor_id=?, media_version=? WHERE id=?",
-                  (s.title, settings.model_dump_json(), json.dumps(s.questions), published,
+                  (s.title, settings.model_dump_json(), questions_json, published,
                    user["id"], profile["version"] if profile else None, exam_id))
+        save_publication(c, exam)
+    # JSON remains a compatible export; the database is authoritative.
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(exam, indent=2))
+    temporary.replace(path)
     display_path = path.relative_to(BASE_DIR) if path.is_relative_to(BASE_DIR) else path
     return {"ok": True, "exam_id": exam_id, "path": str(display_path)}
 
@@ -976,10 +1217,13 @@ def list_exams():
 def get_exam(exam_id: str, user: dict = Depends(require_user)):
     check_exam_id(exam_id)
     path = EXAMS_DIR / f"{exam_id}.json"
-    if not path.exists():
+    try:
+        with db() as c:
+            exam = read_publication(c, exam_id)
+    except KeyError:
         raise HTTPException(404, "Exam not found or not published.")
-    exam = json.loads(path.read_text())
     if user["role"] != "faculty":
+        exam.pop("attainment_metrics", None)
         exam["questions"] = [{k: q.get(k) for k in STUDENT_FIELDS} for q in exam["questions"]]
     return exam
 
