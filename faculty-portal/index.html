@@ -428,6 +428,7 @@ summary{cursor:pointer;color:var(--muted)}
       <div class="topbar">
         <div><h1>Exam Builder</h1><p id="builderSub">Generate questions from a course's documents, review them, then publish.</p></div>
         <div class="actions">
+          <button class="btn secondary" id="examAccessBtn" disabled>Manage Student Access</button>
           <button class="btn ghost" id="saveDraftBtn" disabled>Save Draft</button>
           <button class="btn goldbtn" id="publishTopBtn" disabled>Publish Exam</button>
         </div>
@@ -571,6 +572,7 @@ summary{cursor:pointer;color:var(--muted)}
   </div>
 </div>
 
+<dialog id="examAccessDialog" class="card modal" aria-labelledby="examAccessTitle" style="max-height:85vh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--line)"><div class="modal-head"><h2 id="examAccessTitle">Manage Student Access</h2><button class="iconbtn" id="closeExamAccess" aria-label="Close">×</button></div><p class="muted">Only assigned students can start this published exam. Add existing student usernames, separated by commas or new lines.</p><form id="examAccessForm"><label for="examAccessNames">Student usernames</label><textarea class="input" id="examAccessNames" rows="3" required placeholder="student1, student2"></textarea><div class="controls"><button class="btn" id="assignStudentsBtn" type="submit">Assign students</button></div></form><p id="examAccessStatus" role="status" aria-live="polite"></p><h3>Assigned students</h3><div id="examAccessList"></div><p class="muted">Removing access prevents new attempts; existing attempts and reports are retained. Accounts must already exist.</p></dialog>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -799,6 +801,7 @@ document.addEventListener("click", e => {
   if (act === "new-exam-in") newExam(a.dataset.id);
   if (act === "open-course") openCourse(a.dataset.id);
   if (act === "open-exam") openExam(a.dataset.id);
+  if (act === "exam-access") openExamAccess(a.dataset.id);
 });
 $("sideAddCourse").onclick = () => openCourseModal(null);
 
@@ -1064,11 +1067,63 @@ async function renderCourseExams() {
       <h3>${esc(e.title)}</h3>
       <div class="course-meta"><span>${plural(e.question_count, "question")}</span><span>•</span><span>${Math.round(e.seconds_per_question / 60)} min per question</span></div>
       <div class="course-footer">${e.status === "published" ? `<span class="badge green">Published</span>` : `<span class="badge purple">Draft</span>`}
-        <button class="btn secondary small" data-action="open-exam" data-id="${esc(e.exam_id)}">Open Exam →</button><button class="btn danger small" data-delete-exam="${esc(e.exam_id)}">Delete Exam</button></div>
+        <button class="btn secondary small" data-action="exam-access" data-id="${esc(e.exam_id)}">Student Access</button><button class="btn secondary small" data-action="open-exam" data-id="${esc(e.exam_id)}">Open Exam →</button><button class="btn danger small" data-delete-exam="${esc(e.exam_id)}">Delete Exam</button></div>
     </div>`).join("")
     : `<div class="card empty" style="grid-column:1/-1"><strong>No exams for this course yet</strong><p>Generate questions from this course's documents.</p><button class="btn" data-action="new-exam-for-course">+ New Exam</button></div>`;
   $("courseExams").querySelectorAll("[data-delete-exam]").forEach(btn=>btn.onclick=async()=>{if(!await confirmAction("Delete exam?","Removes student access; retains stored records.","Delete Exam"))return;try{await call(`/api/exams/${encodeURIComponent(btn.dataset.deleteExam)}`,{method:"DELETE"});await loadCourses();await renderCourseExams();}catch(err){toast(err.message)}});
 }
+
+/* ============ EXAM ACCESS ============ */
+let accessExamId=null;
+const accessDialog=$("examAccessDialog");
+$("closeExamAccess").onclick=()=>accessDialog.close();
+$("examAccessBtn").onclick=()=>openExamAccess(state.b.examId);
+async function openExamAccess(id){
+  if(!id)return;
+  accessExamId=id;
+  $("examAccessNames").value="";
+  $("examAccessList").replaceChildren();
+  $("examAccessStatus").textContent="Loading assigned students…";
+  $("assignStudentsBtn").disabled=true;
+  if(!accessDialog.open)accessDialog.showModal();
+  try{
+    const data=await call("/api/exams/"+encodeURIComponent(id)+"/assignments");
+    if(accessExamId!==id)return;
+    renderExamAccess(data.students);
+    $("examAccessStatus").textContent="";
+    $("assignStudentsBtn").disabled=false;
+    $("examAccessNames").focus()
+  }catch(e){$("examAccessStatus").textContent=e.message}
+}
+function renderExamAccess(students){
+  const list=$("examAccessList");list.replaceChildren();
+  if(!students.length){list.textContent="No students assigned. This exam is not available to students.";return}
+  for(const student of students){
+    const row=document.createElement("div");row.style.cssText="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0";
+    const name=document.createElement("span");name.textContent=student.display_name+" ("+student.username+")";
+    const remove=document.createElement("button");remove.type="button";remove.className="btn secondary small";remove.textContent="Remove";remove.setAttribute("aria-label","Remove access for "+student.username);
+    remove.onclick=async()=>{
+      const id=accessExamId;remove.disabled=true;
+      try{
+        const result=await call("/api/exams/"+encodeURIComponent(id)+"/assignments/"+student.student_id,{method:"DELETE"});
+        if(accessExamId===id){renderExamAccess(result.students);$("examAccessStatus").textContent="Access removed."}
+      }catch(e){$("examAccessStatus").textContent=e.message;remove.disabled=false}
+    };
+    row.append(name,remove);list.append(row)
+  }
+}
+$("examAccessForm").onsubmit=async event=>{
+  event.preventDefault();
+  const id=accessExamId;
+  const usernames=$("examAccessNames").value.split(/[\s,;]+/).filter(Boolean);
+  if(!usernames.length){$("examAccessStatus").textContent="Enter at least one username.";return}
+  $("assignStudentsBtn").disabled=true;
+  try{
+    const result=await call("/api/exams/"+encodeURIComponent(id)+"/assignments",json("POST",{usernames}));
+    if(accessExamId===id){renderExamAccess(result.students);$("examAccessNames").value="";$("examAccessStatus").textContent="Student access updated."}
+  }catch(e){$("examAccessStatus").textContent=e.message}
+  finally{if(accessExamId===id)$("assignStudentsBtn").disabled=false}
+};
 
 /* ============ EXAM BUILDER ============ */
 function settings() {
@@ -1239,6 +1294,7 @@ function updateBuilderChrome() {
   $("questionRubricFile").disabled = !state.b.examId || state.busy;
   $("metricFile").disabled = !state.b.examId || state.busy;
   $("saveDraftBtn").disabled = !state.b.examId || state.busy;
+  $("examAccessBtn").disabled = !state.b.examId || state.busy;
   $("generateBtn").disabled = state.busy;
   $("importQuestionsBtn").disabled = state.busy;
   $("approvedCount").textContent = qs.length ? `${approved} of ${qs.length} approved` : "";
@@ -1405,7 +1461,7 @@ async function publish() {
     if (!res.ok) throw new Error("Publication did not complete.");
     state.b.status = "published";
     showStatus("success", MOCK_MODE ? "Exam published (demo mode, nothing is saved)."
-      : `Exam published. Students can now begin.`);
+      : `Exam published. Assign students using Manage Student Access before they begin.`);
     toast("Exam published"); loadCourses();
   } catch (e) { showStatus("error", "Publish failed: " + esc(e.message)); }
   finally { $("publishTopBtn").textContent = $("publishBtn").textContent = "Publish Exam"; setBusy(false); }

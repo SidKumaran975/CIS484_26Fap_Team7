@@ -32,6 +32,8 @@ from rag.media import MediaGenerator
 from rag.index import CourseIndex
 from rag.recordings import FullRecordingStore, timestamp
 from rag.verification import MAX_DATA_URL_LENGTH, validate_pair, save_verification
+from rag.exam_access import can_start_exam
+from rag.database import connect
 
 RECORDINGS_DIR = Path(
     os.environ.get("RECORDINGS_DIR", APP_DIR / "recordings")
@@ -170,7 +172,7 @@ def health():
 
 @app.get("/api/course/status")
 def course_status(_user: dict = Depends(require_portal_student)):
-    exams = list_published_exams()
+    exams = list_published_exams(_user["id"])
     return {"ready": bool(exams), "published_exams": len(exams),
             "message": "Published exams are ready." if exams else "A faculty member must publish an exam first."}
 
@@ -207,11 +209,14 @@ class StartSessionRequest(BaseModel):
 
 @app.get("/api/exams")
 def published_exams(_user: dict = Depends(require_portal_student)):
-    return {"exams": list_published_exams()}
+    return {"exams": list_published_exams(_user["id"])}
 
 
 @app.post("/api/sessions")
 def start_session(body: StartSessionRequest, background_tasks: BackgroundTasks, user: dict = Depends(require_portal_student)):
+    with connect(app.state.settings.session_db_path) as c:
+        if not can_start_exam(c, body.exam_id, user["id"]):
+            raise HTTPException(404, "This exam has not been assigned to you.")
     if not body.consent_acknowledged:
         raise HTTPException(400, "Exam recording and AI usage acknowledgments are required")
     try:

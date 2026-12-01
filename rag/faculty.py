@@ -73,8 +73,10 @@ def require_portal_student(request: Request) -> dict:
     return user
 
 
-def list_published_exams() -> list[dict]:
+def list_published_exams(student_id: int | None = None) -> list[dict]:
+    from .exam_access import initialize_assignments
     with _connect() as connection:
+        initialize_assignments(connection)
         rows = connection.execute(
             """SELECT e.id AS exam_id, e.title, e.published_at,
                       co.code AS course, co.name AS course_name, co.term,
@@ -84,7 +86,9 @@ def list_published_exams() -> list[dict]:
                       END AS seconds_per_question
                FROM exams e JOIN courses co ON co.id=e.course_id
                LEFT JOIN EXAM_PUBLICATION publication ON publication.ExamID=e.id
-               WHERE e.status='published' ORDER BY e.published_at DESC"""
+               WHERE e.status='published' AND (? IS NULL OR EXISTS (
+                    SELECT 1 FROM EXAM_ASSIGNMENT a WHERE a.ExamID=e.id AND a.StudentID=?
+                )) ORDER BY e.published_at DESC""", (student_id, student_id)
         ).fetchall()
     exams = [dict(row) for row in rows]
     for exam in exams:

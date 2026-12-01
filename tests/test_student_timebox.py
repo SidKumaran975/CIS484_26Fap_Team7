@@ -54,6 +54,23 @@ class StudentTimeboxTests(unittest.TestCase):
         exams = {e["exam_id"]: e for e in faculty.list_published_exams()}
         self.assertEqual(exams["exam_a"]["seconds_per_question"], 120)
 
+    def test_student_only_sees_assigned_published_exams(self):
+        from rag.exam_access import assign_students, remove_assignment, can_start_exam
+        with connect(self.path) as c:
+            c.execute("""INSERT INTO "USER"(UserID,UserName,PasswordHash,Role,DisplayName,CreatedAt)
+                         VALUES (2,'student','x','student','Student',?)""", (NOW,))
+            self.assertFalse(can_start_exam(c,"exam_a",2))
+            with self.assertRaises(PermissionError):
+                assign_students(c,"exam_a",2,["student"])
+            assign_students(c,"exam_a",1,["student"])
+            assign_students(c,"exam_c",1,["student"])
+            self.assertTrue(can_start_exam(c,"exam_a",2))
+            self.assertFalse(can_start_exam(c,"exam_c",2))
+        self.assertEqual([e["exam_id"] for e in faculty.list_published_exams(2)],["exam_a"])
+        with connect(self.path) as c:
+            remove_assignment(c,"exam_a",1,2)
+        self.assertEqual(faculty.list_published_exams(2),[])
+
     def test_draft_exams_are_still_hidden(self):
         exams = [e["exam_id"] for e in faculty.list_published_exams()]
         self.assertEqual(exams, ["exam_a", "exam_b"])

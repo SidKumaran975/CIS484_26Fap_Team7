@@ -184,6 +184,7 @@ class ProfessorMediaTests(unittest.TestCase):
         self.assertEqual(faculty.get(path + "/edit").json()["attainment_metrics"], original)
         self.assertEqual(faculty.post(path + "/publish", json=payload).status_code, 200)
         published = faculty.get(path).json()
+        self.assertEqual(faculty.post(path + "/assignments", json={"usernames":["student"]}).status_code, 200)
         self.assertNotIn("attainment_metrics", student.get(path).json())
         rubric = assessment_from_exam(published).questions[0].rubric
         self.assertEqual(rubric[-1].rating_descriptions["met"], "Explains why, using evidence")
@@ -244,6 +245,7 @@ class ProfessorMediaTests(unittest.TestCase):
         self.assertEqual(faculty.get(path + "/edit").json()["questions"], questions)
         self.assertEqual(faculty.post(path + "/publish", json=payload).status_code, 200)
         published = faculty.get(path).json()
+        self.assertEqual(faculty.post(path + "/assignments", json={"usernames":["student"]}).status_code, 200)
         self.assertTrue(all("attainment_rubric" not in q for q in student.get(path).json()["questions"]))
         scored = assessment_from_exam(published).questions
         self.assertEqual([len(q.rubric) for q in scored], [1, 1])
@@ -548,6 +550,8 @@ class ProfessorMediaTests(unittest.TestCase):
             c.execute('UPDATE exams SET questions=? WHERE id=?', (json.dumps([{'id':'new','question':'draft change'}]),eid))
         self.assertEqual(faculty.get(f'/api/exams/{eid}').json(),published)
         student = self.client('student')
+        self.assertEqual(student.get(f'/api/exams/{eid}').status_code,404)
+        self.assertEqual(faculty.post(f'/api/exams/{eid}/assignments',json={'usernames':['student']}).status_code,200)
         response = student.get(f'/api/exams/{eid}')
         self.assertEqual(response.status_code,200)
         self.assertNotIn('key_points',response.json()['questions'][0])

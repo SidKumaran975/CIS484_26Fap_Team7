@@ -63,6 +63,7 @@ from rag.index import CourseIndex
 from rag.profiles import profile_paths, save_profile
 from rag.question_import import match_question_rubrics, parse_question_file
 from rag.sessions import SessionStore
+from rag.exam_access import initialize_assignments, can_start_exam, assigned_students, assign_students, remove_assignment
 from rag.verification import initialize_verification, owned_session, verification_summary, review_verification
 from rag.database import database_path, initialize_database, connect, update_existing_questions, save_avatar, save_publication, read_publication
 
@@ -846,6 +847,39 @@ async def rebuild_course_index(course_id: str, user: dict = Depends(require_facu
 
 
 # ================= EXAMS (faculty) =================
+class AssignStudentsRequest(BaseModel):
+    usernames: list[str] = Field(min_length=1, max_length=500)
+
+
+@app.get("/api/exams/{exam_id}/assignments")
+def exam_assignments(exam_id: str, user: dict = Depends(require_faculty)):
+    try:
+        with db() as c:
+            return {"students": assigned_students(c, exam_id, user["id"])}
+    except PermissionError:
+        raise HTTPException(404, "Exam not found.") from None
+
+
+@app.post("/api/exams/{exam_id}/assignments")
+def add_exam_assignments(exam_id: str, body: AssignStudentsRequest, user: dict = Depends(require_faculty)):
+    try:
+        with db() as c:
+            return {"students": assign_students(c, exam_id, user["id"], body.usernames)}
+    except PermissionError:
+        raise HTTPException(404, "Exam not found.") from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@app.delete("/api/exams/{exam_id}/assignments/{student_id}")
+def delete_exam_assignment(exam_id: str, student_id: int, user: dict = Depends(require_faculty)):
+    try:
+        with db() as c:
+            return {"students": remove_assignment(c, exam_id, user["id"], student_id)}
+    except PermissionError:
+        raise HTTPException(404, "Exam not found.") from None
+
+
 @app.get("/api/courses/{course_id}/exams")
 def list_course_exams(course_id: str, user: dict = Depends(require_faculty)):
     get_course(course_id, user)
@@ -1292,27 +1326,33 @@ def prepare_publication(exam_id: str, s: PublishRequest, user: dict, progress: d
 
 
 # ================= EXAMS (student side reads) =================
-# Any signed-in user can read published exams. Students get the questions only:
+# Faculty see their own exams. Students see assigned published exams only:
 # key_points is the answer key and must never reach a student's browser.
 # Other pipeline stages can also read faculty-portal/exams/<id>.json from disk.
 STUDENT_FIELDS = ("id", "question", "follow_up")
 
 
-@app.get("/api/exams", dependencies=[Depends(require_user)])
-def list_exams():
+@app.get("/api/exams")
+def list_exams(user: dict = Depends(require_user)):
     with db() as c:
+        initialize_assignments(c)
         rows = c.execute("""SELECT e.id, e.title, e.published_at, co.code AS course, co.name AS course_name, co.term
                             FROM exams e JOIN courses co ON co.id = e.course_id
-                            WHERE e.status='published' ORDER BY e.published_at DESC""").fetchall()
+                            WHERE e.status='published' AND ((?='faculty' AND co.owner_id=?) OR
+                                (?='student' AND EXISTS (SELECT 1 FROM EXAM_ASSIGNMENT a WHERE a.ExamID=e.id AND a.StudentID=?)))
+                            ORDER BY e.published_at DESC""", (user["role"], user["id"], user["role"], user["id"])).fetchall()
     return [dict(r) for r in rows]
 
 
 @app.get("/api/exams/{exam_id}")
 def get_exam(exam_id: str, user: dict = Depends(require_user)):
     check_exam_id(exam_id)
-    path = EXAMS_DIR / f"{exam_id}.json"
+    if user["role"] == "faculty":
+        get_exam_row(exam_id, user)
     try:
         with db() as c:
+            if user["role"] == "student" and not can_start_exam(c, exam_id, user["id"]):
+                raise HTTPException(404, "Exam not found or not assigned to you.")
             exam = read_publication(c, exam_id)
     except KeyError:
         raise HTTPException(404, "Exam not found or not published.")
