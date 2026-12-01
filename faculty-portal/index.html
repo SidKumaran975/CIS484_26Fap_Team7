@@ -457,7 +457,7 @@ summary{cursor:pointer;color:var(--muted)}
 
           <!-- 3 -->
           <div class="card panel section step-card" id="step-3">
-            <div class="section-head"><div><h2><span class="stepchip">3</span>Question Settings</h2><p>These become instructions in the prompt sent to Llama 3.</p></div></div>
+            <div class="section-head"><div><h2><span class="stepchip">3</span>Question Settings</h2><p>Difficulty, styles and topics guide AI-generated questions. The follow-up limit controls the live exam, including imported questions.</p></div></div>
             <div class="form-grid">
               <div class="full">
                 <label for="difficulty">Difficulty</label>
@@ -474,10 +474,9 @@ summary{cursor:pointer;color:var(--muted)}
                   <div class="checkrow"><div><strong>Apply to a scenario</strong><div class="sub">A short situation the student works through.</div></div><label class="switch"><input type="checkbox" value="application" checked aria-label="Apply to a scenario"><span class="slider"></span></label></div>
                   <div class="checkrow"><div><strong>Compare and contrast</strong><div class="sub">Two related ideas side by side.</div></div><label class="switch"><input type="checkbox" value="compare" aria-label="Compare and contrast"><span class="slider"></span></label></div>
                   <div class="checkrow"><div><strong>Defend a decision</strong><div class="sub">Student makes a choice and justifies it.</div></div><label class="switch"><input type="checkbox" value="justify" aria-label="Defend a decision"><span class="slider"></span></label></div>
-                  <div class="checkrow"><div><strong>Follow-up probe</strong><div class="sub">Generate one probing follow-up per question.</div></div><label class="switch"><input type="checkbox" id="followups" checked aria-label="Generate follow-up probes"><span class="slider"></span></label></div>
                 </div>
               </div>
-              <div class="full"><label for="maxFollowUps">Maximum live follow-ups per question (0 disables)</label><input id="maxFollowUps" type="number" min="0" max="20" step="1" value="1" required></div>
+              <div class="full"><label for="maxFollowUps">Maximum live follow-ups per essential question (0 disables)</label><input id="maxFollowUps" type="number" min="0" max="20" step="1" value="1" required><p class="sub">The examiner may ask fewer based on the student’s answer. Follow-ups are generated live, not during question creation.</p></div>
               <div class="full"><label for="focus">Topics to Emphasize (optional, comma separated)</label><input class="input" id="focus" placeholder="normalization, ER diagrams, SQL joins"></div>
             </div>
             <button class="btn block" id="generateBtn" style="margin-top:18px">Generate Questions</button>
@@ -1112,7 +1111,7 @@ function settings() {
     difficulty: $("difficulty").value,
     styles: [...document.querySelectorAll("#styles input[value]:checked")].map(c => c.value),
     focus_topics: $("focus").value.split(",").map(s => s.trim()).filter(Boolean),
-    include_follow_ups: $("followups").checked,
+    include_follow_ups: false,
     max_follow_ups: Math.min(20, Math.max(0, Math.trunc(Number($("maxFollowUps").value) || 0))),
   };
 }
@@ -1192,7 +1191,7 @@ function newExam(courseId, { keep = false, silent = false } = {}) {
   if (!keep) {
     $("title").value = ""; $("numQ").value = 5; $("duration").value = 3; $("difficulty").value = "intermediate"; $("focus").value = "";
     document.querySelectorAll("#styles input[value]").forEach(i => i.checked = ["conceptual", "application"].includes(i.value));
-    $("followups").checked = true; $("maxFollowUps").value = 1;
+    $("maxFollowUps").value = 1;
   }
   fillCourseSelect(courseId || (keep ? $("courseSel").value : "") || (state.courses.length === 1 ? state.courses[0].id : ""));
   if (courseId) $("courseSel").value = courseId;
@@ -1211,7 +1210,7 @@ async function openExam(examId) {
     $("duration").value = Math.round((s.seconds_per_question || 180) / 60);
     $("difficulty").value = s.difficulty || "intermediate"; $("focus").value = (s.focus_topics || []).join(", ");
     document.querySelectorAll("#styles input[value]").forEach(i => i.checked = (s.styles || ["conceptual"]).includes(i.value));
-    $("followups").checked = s.include_follow_ups !== false; $("maxFollowUps").value = s.max_follow_ups ?? 1;
+    $("maxFollowUps").value = s.max_follow_ups ?? 1;
     await renderSourceDocs(s.material_ids || []);
     state.b.questions = e.questions.map(q => ({ ...q, approved: e.status === "published" }));
     show("builder"); renderQuestions(); $("step-4").classList.remove("hidden");
@@ -1247,7 +1246,7 @@ $("courseSel").onchange = () => {
   renderSourceDocs();
 };
 $("manageDocsBtn").onclick = () => openCourse($("courseSel").value);
-["title", "numQ", "duration", "difficulty", "focus"].forEach(id => $(id).addEventListener("input", updateBuilderChrome));
+["title", "numQ", "duration", "difficulty", "focus", "maxFollowUps"].forEach(id => $(id).addEventListener("input", updateBuilderChrome));
 document.querySelectorAll("#styles input").forEach(i => i.addEventListener("change", updateBuilderChrome));
 
 function updateBuilderChrome() {
@@ -1258,7 +1257,7 @@ function updateBuilderChrome() {
   $("builderSub").textContent = c ? `${c.code} · ${c.name}` : "Generate questions from a course's documents, review them, then publish.";
   $("summary").innerHTML = [
     ["Course", c ? c.code : "—"], ["Documents", c ? `${picked} of ${total}` : "—"], ["Questions", s.num_questions],
-    ["Difficulty", label], ["Styles", s.styles.length || "none"], ["Follow-ups", s.include_follow_ups ? "On" : "Off"],
+    ["Difficulty", label], ["Styles", s.styles.length || "none"], ["Maximum live follow-ups", s.max_follow_ups],
     ["Status", state.b.status === "published" ? "Published" : state.b.examId ? "Draft" : "Not generated"],
   ].map(([k, v]) => `<li><span>${k}</span><span>${esc(v)}</span></li>`).join("");
   const done = { 1: !!(s.title && c), 2: !!(c && picked), 3: s.styles.length > 0, 4: qs.length > 0 && approved === qs.length };
@@ -1356,7 +1355,7 @@ function renderQuestions() {
           <button class="btn danger small" data-act="delete">Delete</button>
         </div>
       </div>
-      <label for="q${i}">Question (read aloud by the avatar)</label>
+      <label for="q${i}">Essential question (grading reference; reworded for speech at publication)</label>
       <textarea id="q${i}" rows="2" data-field="question">${esc(q.question)}</textarea>
       ${q.rubric?.length ? `<details open><summary>CSV criteria</summary>${q.rubric.map(c=>`<p><strong>${esc(c.criterion)}</strong> · Met: ${esc(c.met)} · Partial: ${esc(c.partial)} · Variations: ${esc(c.accepted_variations)}</p>`).join("")}</details>` : ""}
       ${q.attainment_rubric ? `<details open><summary>Question rubric</summary>
@@ -1365,7 +1364,6 @@ function renderQuestions() {
         <div><strong>Not met</strong> · ${esc(q.attainment_rubric.not_met)}</div></details>` : ""}
       <label for="k${i}">Key points a strong answer covers (one per line, never shown to students)</label>
       <textarea id="k${i}" rows="3" data-field="key_points">${esc((q.key_points || []).join("\n"))}</textarea>
-      ${q.follow_up !== undefined && q.follow_up !== null ? `<label for="f${i}">Follow-up probe</label><textarea id="f${i}" rows="1" data-field="follow_up">${esc(q.follow_up)}</textarea>` : ""}
       <details><summary>Source: ${esc(q.source_file || "unknown")}</summary><div class="source">${esc(q.source_excerpt || "No excerpt saved.")}</div></details>`;
     div.querySelectorAll("textarea").forEach(t => t.addEventListener("input", () => {
       const f = t.dataset.field;
@@ -1402,7 +1400,7 @@ $("saveDraftBtn").onclick = async () => {
 };
 async function publish() {
   if (!$("title").value.trim()) { $("title").focus(); return showStatus("error", "Give the exam a name before publishing."); }
-  setBusy(true); showStatus("info", '<span class="spinner"></span>Preparing examiner clips before publishing…');
+  setBusy(true); showStatus("info", '<span class="spinner"></span>Rewording essential questions and preparing examiner audio/video before publishing…');
   try {
     const res = await API.publish(state.b.examId, examPayload());
     state.b.status = "published";
