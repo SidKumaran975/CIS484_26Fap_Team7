@@ -129,6 +129,11 @@ class ProfessorMediaTests(unittest.TestCase):
         for q in saved["questions"]:
             self.portal.PUBLISH_MEDIA.generate(q["spoken_prompt"], saved.get("examiner"))
         self.renderer.assert_not_called()
+        self.reworder.reset_mock()
+        self.assertEqual(faculty.post(f"/api/exams/{eid}/publish", json=payload).status_code, 200)
+        self.reworder.assert_not_called()
+        self.renderer.assert_not_called()
+        saved = faculty.get(f"/api/exams/{eid}").json()
         payload["questions"][1]["question"] = "Explain DNS"
         self.renderer.side_effect = RuntimeError("Failed to render")
         self.assertEqual(faculty.post(f"/api/exams/{eid}/publish", json=payload).status_code, 503)

@@ -186,3 +186,10 @@ instructions are in [`deployment/README.md`](deployment/README.md).
 The oral-assessment application now uses one SQLite database selected by
 `APP_DB_PATH`, with the ERD entities and compatibility views for existing APIs.
 See [DATABASE-SCHEMA.md](DATABASE-SCHEMA.md) for migration, storage, and rollback.
+
+
+### Publication performance (attainment-report)
+
+Unchanged essential questions reuse their previously published spoken wording. Media is content-addressed; modified question wording or changed voice/avatar/rendering inputs generate fresh media. Publication records prepared media URLs. The assessment warms Ollama's evaluator and embedding model before the first answer; `EMBED_KEEP_ALIVE` defaults to `15m`.
+
+Experimental server batch mode: `PUBLISH_BATCH_MEDIA=1 python pipeline.py` (or export `PUBLISH_BATCH_MEDIA=1` before the server's normal startup command). It rewords questions first, runs one XTTS process for all uncached audio, then one Wav2Lip process for all uncached video. Each model is released when its batch exits, rather than holding both on the GPU. The default sequential rendering path remains available. Validate on the target GPU before enabling batch mode for real exams. No timing improvement is guaranteed until measured.

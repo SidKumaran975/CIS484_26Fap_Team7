@@ -1179,6 +1179,7 @@ def prepare_publication(exam_id: str, s: PublishRequest, user: dict, progress: d
             previous_publication = {}
     previous_questions = {str(q.get("id")): q for q in previous_publication.get("questions", []) if q.get("id")}
     reworder = Evaluator(Settings().evaluation_model)
+    batch_media = os.environ.get("PUBLISH_BATCH_MEDIA", "0") == "1"
     with ANALYTICS.run("exam_media_preparation") as run:
         run.add_metric("exam_id", exam_id)
         run.add_metric("fixed_questions", len(exam["questions"]))
@@ -1192,20 +1193,29 @@ def prepare_publication(exam_id: str, s: PublishRequest, user: dict, progress: d
                     previous_prompt = str(previous.get("question") or "").strip()
                     previous_spoken = str(previous.get("spoken_prompt") or "").strip()
                     if previous_prompt == prompt and previous_spoken:
-                        update_progress(number - 1, f"Reusing approved question wording {number}.")
+                        update_progress(0 if batch_media else number - 1, f"Reusing approved question wording {number}.")
                         spoken = previous_spoken
                     else:
-                        update_progress(number - 1, f"Rewording question {number}.")
+                        update_progress(0 if batch_media else number - 1, f"Rewording question {number}.")
                         spoken = reworder.reword_question(prompt, [])
                     question["spoken_prompt"] = spoken
-                    update_progress(number - 1, f"Preparing audio and video for question {number}." if PUBLISH_MEDIA.settings.media_mode == "avatar" else f"Preparing question {number} in {PUBLISH_MEDIA.settings.media_mode} mode.")
-                    media_url = PUBLISH_MEDIA.generate(spoken, exam["examiner"])
-                    if PUBLISH_MEDIA.settings.media_mode != "none" and not media_url:
-                        raise RuntimeError("Expected prepared media but none was produced.")
-                    question["prepared_media_url"] = media_url
-                    update_progress(number, f"Question {number} prepared.")
+                    update_progress(0 if batch_media else number - 1, f"Question {number} wording ready; media batch pending." if batch_media else (f"Preparing audio and video for question {number}." if PUBLISH_MEDIA.settings.media_mode == "avatar" else f"Preparing question {number} in {PUBLISH_MEDIA.settings.media_mode} mode."))
+                    if not batch_media:
+                        media_url = PUBLISH_MEDIA.generate(spoken, exam["examiner"])
+                        if PUBLISH_MEDIA.settings.media_mode != "none" and not media_url:
+                            raise RuntimeError("Expected prepared media but none was produced.")
+                        question["prepared_media_url"] = media_url
+                        update_progress(number, f"Question {number} prepared.")
             except (OSError, ValueError, RuntimeError) as exc:
                 raise HTTPException(503, f"Could not prepare question {number}: {exc}") from exc
+        if batch_media:
+            try:
+                urls = PUBLISH_MEDIA.generate_many([q["spoken_prompt"] for q in exam["questions"]], exam["examiner"],
+                                                   progress=lambda stage: update_progress(0, stage))
+                for question, url in zip(exam["questions"], urls, strict=True):
+                    question["prepared_media_url"] = url
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise HTTPException(503, f"Could not prepare batch media: {exc}") from exc
     update_progress(len(s.questions), "Saving published exam.")
     published = now()
     exam["published_at"] = published

@@ -7,6 +7,7 @@ from glob import glob
 import torch, face_detection
 from models import Wav2Lip
 import zipfile
+from functools import lru_cache
 
 parser = argparse.ArgumentParser(description='Inference code to lip-sync videos in the wild using Wav2Lip models')
 
@@ -50,6 +51,7 @@ parser.add_argument('--rotate', default=False, action='store_true',
 parser.add_argument('--nosmooth', default=False, action='store_true',
 					help='Prevent smoothing face detections over a short temporal window')
 
+parser.add_argument('--jobs-json', help='Local JSON list of audio/outfile jobs with the same face and checkpoint')
 args = parser.parse_args()
 args.img_size = 96
 
@@ -194,6 +196,7 @@ def _load(checkpoint_path):
 								weights_only=False)
 	return checkpoint
 
+@lru_cache(maxsize=1)
 def load_model(path):
 	model = Wav2Lip()
 	print("Load checkpoint from: {}".format(path))
@@ -306,4 +309,12 @@ def main():
 	)
 
 if __name__ == '__main__':
-	main()
+	if args.jobs_json:
+		with open(args.jobs_json, encoding='utf-8') as stream:
+			jobs = json.load(stream)
+		for number, job in enumerate(jobs, 1):
+			print(f'Wav2Lip batch {number}/{len(jobs)}', flush=True)
+			args.audio, args.outfile = job['audio'], job['outfile']
+			main()
+	else:
+		main()
