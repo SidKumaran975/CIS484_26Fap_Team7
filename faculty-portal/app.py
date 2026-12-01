@@ -1106,7 +1106,10 @@ def publication_progress(exam_id: str, job_id: str, user: dict = Depends(require
     if not job or job[0] != job_id:
         raise HTTPException(404, "Preparation status expired. Reopen the exam to check its publication.")
     future = job[1]
-    return future.result() if future.done() else {"status": "preparing"}
+    if future.done():
+        return future.result()
+    with PUBLISH_LOCK:
+        return {"status": "preparing", **job[2]}
 
 
 @app.post("/api/exams/{exam_id}/publish")
@@ -1117,14 +1120,22 @@ def publish(exam_id: str, s: PublishRequest, user: dict = Depends(require_facult
         if previous and not previous[1].done():
             raise HTTPException(409, "This exam is already being prepared.")
         job_id = uuid.uuid4().hex
-        future = PUBLISH_WORKER.submit(prepare_publication, exam_id, s, user)
-        PUBLISH_JOBS[exam_id] = (job_id, future)
+        progress = {"completed": 0, "total": len(s.questions), "stage": "Queued for preparation."}
+        future = PUBLISH_WORKER.submit(prepare_publication, exam_id, s, user, progress)
+        PUBLISH_JOBS[exam_id] = (job_id, future, progress)
     if background:
-        return JSONResponse({"status": "preparing", "job_id": job_id}, status_code=202)
+        return JSONResponse({"status": "preparing", "job_id": job_id, "completed": 0, "total": len(s.questions), "stage": "Queued for preparation."}, status_code=202)
     return future.result()
 
 
-def prepare_publication(exam_id: str, s: PublishRequest, user: dict):
+def prepare_publication(exam_id: str, s: PublishRequest, user: dict, progress: dict | None = None):
+    def update_progress(completed: int, stage: str):
+        if progress is not None:
+            with PUBLISH_LOCK:
+                progress.update(completed=completed, stage=stage)
+        print(f"Exam {exam_id}: {completed}/{len(s.questions)} prepared — {stage}", flush=True)
+
+    update_progress(0, "Checking course index and examiner assets.")
     row = get_exam_row(exam_id, user)
     course = get_course(row["course_id"], user)
     if not s.questions:
@@ -1172,11 +1183,17 @@ def prepare_publication(exam_id: str, s: PublishRequest, user: dict):
                 raise HTTPException(400, f"Question {number} is empty.")
             try:
                 with run.stage("prepare_question_media"):
+                    update_progress(number - 1, f"Rewording question {number}.")
                     spoken = reworder.reword_question(prompt, [])
                     question["spoken_prompt"] = spoken
+                    update_progress(number - 1, f"Preparing audio and video for question {number}." if PUBLISH_MEDIA.settings.media_mode == "avatar" else f"Preparing question {number} in {PUBLISH_MEDIA.settings.media_mode} mode.")
                     PUBLISH_MEDIA.generate(spoken, exam["examiner"])
+                    update_progress(number, f"Question {number} prepared.")
             except (OSError, ValueError, RuntimeError) as exc:
                 raise HTTPException(503, f"Could not prepare question {number}: {exc}") from exc
+    update_progress(len(s.questions), "Saving published exam.")
+    published = now()
+    exam["published_at"] = published
     path = EXAMS_DIR / f"{exam_id}.json"
     settings = GenerateRequest(**s.model_dump(exclude={"questions"}))
     settings.course = course["code"]
@@ -1194,7 +1211,8 @@ def prepare_publication(exam_id: str, s: PublishRequest, user: dict):
     temporary.write_text(json.dumps(exam, indent=2))
     temporary.replace(path)
     display_path = path.relative_to(BASE_DIR) if path.is_relative_to(BASE_DIR) else path
-    return {"ok": True, "exam_id": exam_id, "path": str(display_path)}
+    update_progress(len(s.questions), "Publication complete.")
+    return {"ok": True, "status": "published", "exam_id": exam_id, "path": str(display_path)}
 
 
 # ================= EXAMS (student side reads) =================

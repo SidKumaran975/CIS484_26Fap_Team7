@@ -457,27 +457,9 @@ summary{cursor:pointer;color:var(--muted)}
 
           <!-- 3 -->
           <div class="card panel section step-card" id="step-3">
-            <div class="section-head"><div><h2><span class="stepchip">3</span>Question Settings</h2><p>Difficulty, styles and topics guide AI-generated questions. The follow-up limit controls the live exam, including imported questions.</p></div></div>
+            <div class="section-head"><div><h2><span class="stepchip">3</span>Question Settings</h2><p>Set the maximum number of follow-up questions the examiner can ask during a live exam.</p></div></div>
             <div class="form-grid">
-              <div class="full">
-                <label for="difficulty">Difficulty</label>
-                <select id="difficulty">
-                  <option value="intro">Introductory (recall and define)</option>
-                  <option value="intermediate" selected>Intermediate (explain and apply)</option>
-                  <option value="advanced">Advanced (analyze and evaluate)</option>
-                </select>
-              </div>
-              <div class="full">
-                <label>Question Styles</label>
-                <div id="styles">
-                  <div class="checkrow"><div><strong>Explain a concept</strong><div class="sub">Student explains an idea in their own words.</div></div><label class="switch"><input type="checkbox" value="conceptual" checked aria-label="Explain a concept"><span class="slider"></span></label></div>
-                  <div class="checkrow"><div><strong>Apply to a scenario</strong><div class="sub">A short situation the student works through.</div></div><label class="switch"><input type="checkbox" value="application" checked aria-label="Apply to a scenario"><span class="slider"></span></label></div>
-                  <div class="checkrow"><div><strong>Compare and contrast</strong><div class="sub">Two related ideas side by side.</div></div><label class="switch"><input type="checkbox" value="compare" aria-label="Compare and contrast"><span class="slider"></span></label></div>
-                  <div class="checkrow"><div><strong>Defend a decision</strong><div class="sub">Student makes a choice and justifies it.</div></div><label class="switch"><input type="checkbox" value="justify" aria-label="Defend a decision"><span class="slider"></span></label></div>
-                </div>
-              </div>
               <div class="full"><label for="maxFollowUps">Maximum live follow-ups per essential question (0 disables)</label><input id="maxFollowUps" type="number" min="0" max="20" step="1" value="1" required><p class="sub">The examiner may ask fewer based on the student’s answer. Follow-ups are generated live, not during question creation.</p></div>
-              <div class="full"><label for="focus">Topics to Emphasize (optional, comma separated)</label><input class="input" id="focus" placeholder="normalization, ER diagrams, SQL joins"></div>
             </div>
             <button class="btn block" id="generateBtn" style="margin-top:18px">Generate Questions</button>
             <button class="btn secondary block" id="importQuestionsBtn" style="margin-top:10px">Import Premade Questions</button>
@@ -684,11 +666,12 @@ const api = MOCK_MODE ? null : {
   importQuestions: (p, file) => { const fd = new FormData(); fd.append("course_id", p.course_id); fd.append("title", p.title); fd.append("seconds_per_question", p.seconds_per_question); fd.append("max_follow_ups", p.max_follow_ups); fd.append("file", file); return call("/api/exams/import", { method: "POST", body: fd }); },
   regenerate: (eid, qid, p) => call(`/api/exams/${eid}/regenerate`, json("POST", { question_id: qid, ...p })),
   saveDraft: (eid, p) => call(`/api/exams/${eid}`, json("PUT", p)),
-  publish: async (eid, payload) => {
+  publish: async (eid, payload, onProgress = () => {}) => {
     const job = await call(`/api/exams/${eid}/publish?background=true`, json("POST", payload));
     let result = job;
     while (result.status === "preparing") {
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      onProgress(result);
+      await new Promise(resolve => setTimeout(resolve, 1500));
       result = await call(`/api/exams/${eid}/publication/${job.job_id}`);
     }
     return result;
@@ -1108,9 +1091,9 @@ function settings() {
     seconds_per_question: Math.round(Math.min(30, Math.max(1, Number($("duration").value) || 3)) * 60),
     material_ids: [...document.querySelectorAll("#sourceDocs input[data-mid]:checked")].map(c => c.dataset.mid),
     num_questions: Math.min(20, Math.max(1, Number($("numQ").value) || 5)),
-    difficulty: $("difficulty").value,
-    styles: [...document.querySelectorAll("#styles input[value]:checked")].map(c => c.value),
-    focus_topics: $("focus").value.split(",").map(s => s.trim()).filter(Boolean),
+    difficulty: "intermediate",
+    styles: ["conceptual", "application"],
+    focus_topics: [],
     include_follow_ups: false,
     max_follow_ups: Math.min(20, Math.max(0, Math.trunc(Number($("maxFollowUps").value) || 0))),
   };
@@ -1189,8 +1172,7 @@ function resetBuilderState() {
 function newExam(courseId, { keep = false, silent = false } = {}) {
   resetBuilderState();
   if (!keep) {
-    $("title").value = ""; $("numQ").value = 5; $("duration").value = 3; $("difficulty").value = "intermediate"; $("focus").value = "";
-    document.querySelectorAll("#styles input[value]").forEach(i => i.checked = ["conceptual", "application"].includes(i.value));
+    $("title").value = ""; $("numQ").value = 5; $("duration").value = 3;
     $("maxFollowUps").value = 1;
   }
   fillCourseSelect(courseId || (keep ? $("courseSel").value : "") || (state.courses.length === 1 ? state.courses[0].id : ""));
@@ -1208,8 +1190,6 @@ async function openExam(examId) {
     fillCourseSelect(e.course_id); $("courseSel").value = e.course_id;
     $("title").value = s.title || ""; $("numQ").value = s.num_questions || e.questions.length || 5;
     $("duration").value = Math.round((s.seconds_per_question || 180) / 60);
-    $("difficulty").value = s.difficulty || "intermediate"; $("focus").value = (s.focus_topics || []).join(", ");
-    document.querySelectorAll("#styles input[value]").forEach(i => i.checked = (s.styles || ["conceptual"]).includes(i.value));
     $("maxFollowUps").value = s.max_follow_ups ?? 1;
     await renderSourceDocs(s.material_ids || []);
     state.b.questions = e.questions.map(q => ({ ...q, approved: e.status === "published" }));
@@ -1246,21 +1226,19 @@ $("courseSel").onchange = () => {
   renderSourceDocs();
 };
 $("manageDocsBtn").onclick = () => openCourse($("courseSel").value);
-["title", "numQ", "duration", "difficulty", "focus", "maxFollowUps"].forEach(id => $(id).addEventListener("input", updateBuilderChrome));
-document.querySelectorAll("#styles input").forEach(i => i.addEventListener("change", updateBuilderChrome));
+["title", "numQ", "duration", "maxFollowUps"].forEach(id => $(id).addEventListener("input", updateBuilderChrome));
 
 function updateBuilderChrome() {
   const s = settings(), c = courseById(s.course_id);
   const total = state.b.materials.length, picked = s.material_ids.length;
   const qs = state.b.questions, approved = qs.filter(q => q.approved).length;
-  const label = { intro: "Introductory", intermediate: "Intermediate", advanced: "Advanced" }[s.difficulty];
   $("builderSub").textContent = c ? `${c.code} · ${c.name}` : "Generate questions from a course's documents, review them, then publish.";
   $("summary").innerHTML = [
     ["Course", c ? c.code : "—"], ["Documents", c ? `${picked} of ${total}` : "—"], ["Questions", s.num_questions],
-    ["Difficulty", label], ["Styles", s.styles.length || "none"], ["Maximum live follow-ups", s.max_follow_ups],
+    ["Maximum live follow-ups", s.max_follow_ups],
     ["Status", state.b.status === "published" ? "Published" : state.b.examId ? "Draft" : "Not generated"],
   ].map(([k, v]) => `<li><span>${k}</span><span>${esc(v)}</span></li>`).join("");
-  const done = { 1: !!(s.title && c), 2: !!(c && picked), 3: s.styles.length > 0, 4: qs.length > 0 && approved === qs.length };
+  const done = { 1: !!(s.title && c), 2: !!(c && picked), 3: Number.isInteger(s.max_follow_ups) && s.max_follow_ups >= 0, 4: qs.length > 0 && approved === qs.length };
   const firstOpen = [1, 2, 3, 4].find(n => !done[n]) || 4;
   document.querySelectorAll(".builder-step").forEach(b => {
     const n = Number(b.dataset.step);
@@ -1293,7 +1271,6 @@ $("generateBtn").onclick = async () => {
   if (!s.title) { $("title").focus(); return showStatus("error", "Give the exam a name."); }
   if (!state.b.materials.length) return showStatus("error", `${courseById(s.course_id).code} has no documents. Upload some in step 2.`);
   if (!s.material_ids.length) return showStatus("error", "Select at least one document in step 2.");
-  if (!s.styles.length) return showStatus("error", "Turn on at least one question style.");
   if (state.b.questions.length && !await confirmAction("Replace these questions?",
       "Generating again creates a new draft. The current draft stays saved under the course's Exams tab.", "Generate New")) return;
   setBusy(true);
@@ -1402,13 +1379,20 @@ async function publish() {
   if (!$("title").value.trim()) { $("title").focus(); return showStatus("error", "Give the exam a name before publishing."); }
   setBusy(true); showStatus("info", '<span class="spinner"></span>Rewording essential questions and preparing examiner audio/video before publishing…');
   try {
-    const res = await API.publish(state.b.examId, examPayload());
+    const res = await API.publish(state.b.examId, examPayload(), p => {
+      const total = Number(p.total) || state.b.questions.length;
+      const completed = Number(p.completed) || 0;
+      const message = `${completed} of ${total} questions prepared. ${p.stage || "Preparing examiner clips."}`;
+      showStatus("info", `<span class="spinner"></span>${esc(message)}<br><progress max="${Math.max(1,total)}" value="${completed}" aria-label="Exam preparation progress"></progress><p class="sub">Publication completes after all clips are prepared. Keep this tab open.</p>`);
+      $("publishTopBtn").textContent = $("publishBtn").textContent = `Preparing ${completed}/${total}…`;
+    });
+    if (!res.ok) throw new Error("Publication did not complete.");
     state.b.status = "published";
     showStatus("success", MOCK_MODE ? "Exam published (demo mode, nothing is saved)."
       : `Exam published. Students can now begin.`);
     toast("Exam published"); loadCourses();
   } catch (e) { showStatus("error", "Publish failed: " + esc(e.message)); }
-  finally { setBusy(false); }
+  finally { $("publishTopBtn").textContent = $("publishBtn").textContent = "Publish Exam"; setBusy(false); }
 }
 $("publishBtn").onclick = publish; $("publishTopBtn").onclick = publish;
 
