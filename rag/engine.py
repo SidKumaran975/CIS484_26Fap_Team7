@@ -107,8 +107,10 @@ class AssessmentEngine:
                 f"Student response: {combined_response}",
             ]
         )
+        self.progress_callback("Retrieving relevant course material…")
         with analytics_stage("retrieval"):
             retrieved = self.index.search(query, self.settings.top_k)
+        self.progress_callback("Evaluating your answer…")
         with analytics_stage("rubric_evaluation"):
             evaluation = self.evaluator.evaluate(
                 question,
@@ -145,7 +147,7 @@ class AssessmentEngine:
             completed = False
             next_question_id = question.id
             next_number = question_index + 1
-            self.progress_callback("Preparing your follow-up question…")
+            self.progress_callback("Generating follow-up question wording…")
             next_prompt = evaluation.suggested_follow_up.strip()
             if not wording_key(next_prompt) or wording_key(next_prompt) in {wording_key(x["question"]) for x in exchanges}:
                 with analytics_stage("follow_up_generation"):

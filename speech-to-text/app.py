@@ -273,6 +273,11 @@ async def submit_answer(
     progress = None
     try:
         engine = None
+        progress = {"stage": "Opening the course index…"}
+        if progress_key in ANSWER_PROGRESS:
+            progress = None
+            raise HTTPException(409, "This answer is already being processed.")
+        ANSWER_PROGRESS[progress_key] = progress
         with app.state.analytics.run(
             "assessment_turn", session_id=session_id
         ) as run:
@@ -289,10 +294,7 @@ async def submit_answer(
                 status = c.execute('SELECT SessionStatus FROM "SESSION" WHERE SessionID=?',(session_id,)).fetchone()
                 if not full or full[0] != 'recording' or status[0] != 'active':
                     raise ValueError('Full session recording must be active before answering')
-            if progress_key in ANSWER_PROGRESS:
-                raise HTTPException(409, "This answer is already being processed.")
-            progress = {"stage": "Transcribing your answer…"}
-            ANSWER_PROGRESS[progress_key] = progress
+            progress["stage"] = "Transcribing your answer…"
             def update_stage(stage):
                 progress["stage"] = stage
             engine.progress_callback = update_stage
@@ -316,22 +318,27 @@ async def submit_answer(
                     {"path": str(recording_path), "format": audio_format, "start_time":start,"end_time":end,"interaction_id":interaction_id},
                 )
             run.set_context(question_id=response["question_id"])
+            # The grade and next interaction are saved. Media does not need Qdrant.
+            examiner, sessions = engine.examiner, engine.sessions
+            await run_in_threadpool(engine.close)
+            engine = None
             with run.stage("examiner_media"):
                 if not response["completed"]:
-                    update_stage("Preparing your follow-up question…" if response["action"] in {"probe", "clarify", "deepen"} else "Preparing the next question…")
+                    update_stage("Preparing follow-up media…" if response["action"] in {"probe", "clarify", "deepen"} else "Loading the next question…")
                 if (not response["completed"] and response["action"] in {"probe", "clarify", "deepen"}
                         and app.state.settings.media_mode == "avatar"
                         and os.environ.get("FOLLOW_UP_PLAYBACK", "audio_first") == "audio_first"):
+                    update_stage("Generating follow-up audio (voice synthesis)…")
                     url = await run_in_threadpool(
-                        app.state.media.generate, response["next_prompt"], engine.examiner, speech_only=True
+                        app.state.media.generate, response["next_prompt"], examiner, speech_only=True
                     )
                     response.update(media_url=url, media_error=None, replay_video_url=url[:-4] + ".mp4")
-                    background_tasks.add_task(prepare_replay, response.copy(), engine.examiner, engine.sessions)
+                    background_tasks.add_task(prepare_replay, response.copy(), examiner, sessions)
                 else:
                     response = await run_in_threadpool(
-                        add_media, response, app.state.media, "next_prompt", engine.examiner
+                        add_media, response, app.state.media, "next_prompt", examiner
                     )
-                    retain_question_video(response, engine.sessions)
+                    retain_question_video(response, sessions)
             return response
     except HTTPException:
         raise
@@ -344,7 +351,13 @@ async def submit_answer(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        stage = progress.get("stage", "Opening assessment") if progress else "Opening assessment"
+        logging.getLogger(__name__).error("Answer processing failed at %s (%s)", stage, type(exc).__name__)
+        if isinstance(exc, RuntimeError):
+            detail = str(exc)
+        else:
+            detail = f"Answer processing failed during {stage.rstrip(chr(8230))}. Please contact your instructor if it continues."
+        raise HTTPException(status_code=503, detail=detail) from exc
     finally:
         if progress is not None and ANSWER_PROGRESS.get(progress_key) is progress:
             ANSWER_PROGRESS.pop(progress_key, None)

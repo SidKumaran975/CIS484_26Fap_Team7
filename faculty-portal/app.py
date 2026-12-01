@@ -26,6 +26,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 import io
+import logging
 import json
 import random
 import os
@@ -795,7 +796,14 @@ async def rebuild_course_index(course_id: str, user: dict = Depends(require_facu
                 finally:
                     index.close()
 
-            status = await run_in_threadpool(rebuild)
+            try:
+                status = await run_in_threadpool(rebuild)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            except Exception as exc:
+                logging.getLogger(__name__).exception("Course index rebuild failed for %s", course_id)
+                detail = str(exc) if isinstance(exc, RuntimeError) else f"{type(exc).__name__}: could not build course index. Check Ollama and uploaded materials, then retry."
+                raise HTTPException(503, detail) from exc
         run.add_metric("document_count", status["document_count"])
         run.add_metric("chunk_count", status["chunk_count"])
     return {**status, "ready": True}

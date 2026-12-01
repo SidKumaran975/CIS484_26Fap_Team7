@@ -56,9 +56,7 @@ class Evaluator:
         self.model = model
         self.keep_alive = os.environ.get("EVALUATOR_KEEP_ALIVE", "15m")
         ollama_host = os.environ.get("OLLAMA_HOST")
-        self.client = (
-            ollama.Client(host=ollama_host) if ollama_host else ollama.Client()
-        )
+        self.client = ollama.Client(host=ollama_host, timeout=float(os.environ.get("EVALUATOR_TIMEOUT", "180")))
 
     def warm_up(self) -> None:
         try:
