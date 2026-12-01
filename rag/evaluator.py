@@ -4,7 +4,7 @@ import os
 import re
 
 import ollama
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from .analytics import record_ollama_call
 from .schemas import Evaluation, Question, RetrievedChunk
@@ -35,7 +35,7 @@ the follow-up, based on the missing criterion, misconception, or uncertainty.
 Use the original essential question verbatim if the follow-up assesses the
 same scope. If it assesses a narrower or related concept, write a separate
 essential question that captures that focus.
-Apply rating_descriptions when supplied, and quote exact student transcript evidence for every met or partial criterion. Never fabricate evidence or quote examiner speech. Return only data matching the required JSON schema."""
+Apply rating_descriptions when supplied, and quote exact student transcript evidence for every met or partial criterion. Never fabricate evidence or quote examiner speech. Keep each reason to one concise sentence; use a short exact evidence quote, and include only relevant citations and missing concepts. Return only data matching the required JSON schema."""
 
 
 class QuestionWording(BaseModel, str_strip_whitespace=True):
@@ -135,36 +135,50 @@ class Evaluator:
             "exchanges": exchanges or [],
             "course_evidence": evidence,
         }
-        response = self.client.chat(
-            model=self.model,
-            keep_alive=self.keep_alive,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": "Evaluate this assessment turn:\n" + json.dumps(payload),
-                },
-            ],
-            format=Evaluation.model_json_schema(),
-            options={"temperature": 0, "num_predict": 512 + 150 * sum(c.rating_descriptions is not None for c in question.rubric)},
-        )
-        record_ollama_call(
-            response,
-            operation="rubric_evaluation",
-            model=self.model,
-            item_count=1,
-        )
-        evaluation = Evaluation.model_validate_json(response.message.content)
+        # Budget scales with all criteria, including ordinary key points.
+        # A truncated or malformed response is never accepted as a grade.
         valid_criteria = {criterion.id for criterion in question.rubric}
-        returned_criteria = {
-            result.criterion_id for result in evaluation.criterion_results
-        }
-        if returned_criteria != valid_criteria or len(
-            evaluation.criterion_results
-        ) != len(question.rubric):
-            raise ValueError(
-                "Evaluator returned criterion IDs that do not match the question rubric"
+        base_budget = min(4096, max(1024, 512 + 256 * len(valid_criteria)))
+        for attempt in range(3):
+            budget = min(8192, base_budget * (2 ** attempt))
+            messages = [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": "Evaluate this assessment turn:\n" + json.dumps(payload)},
+            ]
+            if attempt:
+                messages.append({"role": "user", "content":
+                    "Return a complete, concise JSON object matching the schema. "
+                    "Include each supplied criterion ID exactly once; keep reasons short. "
+                    "Do not omit required fields or use markdown."})
+            response = self.client.chat(
+                model=self.model,
+                keep_alive=self.keep_alive,
+                messages=messages,
+                format=Evaluation.model_json_schema(),
+                options={"temperature": 0, "num_predict": budget},
             )
+            record_ollama_call(response, operation="rubric_evaluation", model=self.model, item_count=1)
+            try:
+                if getattr(response, "done_reason", None) == "length":
+                    raise ValueError("Output token limit reached")
+                evaluation = Evaluation.model_validate_json(response.message.content)
+                returned = [result.criterion_id for result in evaluation.criterion_results]
+                if set(returned) != valid_criteria or len(returned) != len(question.rubric):
+                    raise ValueError("Criterion IDs do not match the question rubric")
+            except (ValidationError, ValueError) as exc:
+                # Do not log raw responses containing student assessment data.
+                logging.getLogger(__name__).warning(
+                    "Evaluation attempt %d/3 rejected (model=%s, budget=%d, output_tokens=%s, done_reason=%s, error=%s)",
+                    attempt + 1, self.model, budget, getattr(response, "eval_count", None),
+                    getattr(response, "done_reason", None), type(exc).__name__,
+                )
+                if attempt == 2:
+                    raise RuntimeError(
+                        "The assessment evaluator could not finish processing your answer. "
+                        "Your question has not been advanced or graded. Please record your answer again."
+                    ) from None
+                continue
+            break
         # Prevent unsupported quotes from making a criterion appear attained.
         # Quotes are deliberately exact so the report can be audited against
         # the transcript that was actually evaluated.
