@@ -6,6 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import ollama
+import logging
 from qdrant_client import QdrantClient, models
 
 try:
@@ -77,12 +78,24 @@ class CourseIndex:
             return {"document_count": 0, "chunk_count": 0, "indexed_at": None}
         return json.loads(self.manifest_path.read_text(encoding="utf-8"))
 
+    @staticmethod
+    def warm_up_model(embed_model: str) -> None:
+        """Load the embedding model without opening or modifying a course index."""
+        try:
+            host = os.environ.get("OLLAMA_HOST")
+            client = ollama.Client(host=host) if host else ollama.Client()
+            client.embed(model=embed_model, input="assessment retrieval warm-up",
+                         keep_alive=os.environ.get("EMBED_KEEP_ALIVE", "15m"))
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Embedding warm-up failed: %s", exc)
+
     def _embed(self, texts: list[str]) -> list[list[float]]:
         embeddings: list[list[float]] = []
         for start in range(0, len(texts), 32):
             response = self.ollama.embed(
                 model=self.embed_model,
                 input=texts[start : start + 32],
+                keep_alive=os.environ.get("EMBED_KEEP_ALIVE", "15m"),
             )
             record_ollama_call(
                 response,

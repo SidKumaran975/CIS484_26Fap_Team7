@@ -27,6 +27,7 @@ from rag.faculty import (
     require_portal_user,
 )
 from rag.media import MediaGenerator
+from rag.index import CourseIndex
 from rag.recordings import FullRecordingStore, timestamp
 
 RECORDINGS_DIR = Path(
@@ -224,6 +225,7 @@ def start_session(body: StartSessionRequest, background_tasks: BackgroundTasks, 
                 response = add_media(response, app.state.media, "prompt", engine.examiner)
                 retain_question_video(response, engine.sessions)
                 background_tasks.add_task(engine.evaluator.warm_up)
+                background_tasks.add_task(CourseIndex.warm_up_model, engine.settings.embed_model)
                 return response
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

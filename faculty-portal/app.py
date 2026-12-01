@@ -1173,6 +1173,11 @@ def prepare_publication(exam_id: str, s: PublishRequest, user: dict, progress: d
     }
     with db() as c:
         exam["attainment_metrics"] = latest_metrics(c, exam_id)
+        try:
+            previous_publication = read_publication(c, exam_id)
+        except KeyError:
+            previous_publication = {}
+    previous_questions = {str(q.get("id")): q for q in previous_publication.get("questions", []) if q.get("id")}
     reworder = Evaluator(Settings().evaluation_model)
     with ANALYTICS.run("exam_media_preparation") as run:
         run.add_metric("exam_id", exam_id)
@@ -1183,11 +1188,21 @@ def prepare_publication(exam_id: str, s: PublishRequest, user: dict, progress: d
                 raise HTTPException(400, f"Question {number} is empty.")
             try:
                 with run.stage("prepare_question_media"):
-                    update_progress(number - 1, f"Rewording question {number}.")
-                    spoken = reworder.reword_question(prompt, [])
+                    previous = previous_questions.get(str(question.get("id")), {})
+                    previous_prompt = str(previous.get("question") or "").strip()
+                    previous_spoken = str(previous.get("spoken_prompt") or "").strip()
+                    if previous_prompt == prompt and previous_spoken:
+                        update_progress(number - 1, f"Reusing approved question wording {number}.")
+                        spoken = previous_spoken
+                    else:
+                        update_progress(number - 1, f"Rewording question {number}.")
+                        spoken = reworder.reword_question(prompt, [])
                     question["spoken_prompt"] = spoken
                     update_progress(number - 1, f"Preparing audio and video for question {number}." if PUBLISH_MEDIA.settings.media_mode == "avatar" else f"Preparing question {number} in {PUBLISH_MEDIA.settings.media_mode} mode.")
-                    PUBLISH_MEDIA.generate(spoken, exam["examiner"])
+                    media_url = PUBLISH_MEDIA.generate(spoken, exam["examiner"])
+                    if PUBLISH_MEDIA.settings.media_mode != "none" and not media_url:
+                        raise RuntimeError("Expected prepared media but none was produced.")
+                    question["prepared_media_url"] = media_url
                     update_progress(number, f"Question {number} prepared.")
             except (OSError, ValueError, RuntimeError) as exc:
                 raise HTTPException(503, f"Could not prepare question {number}: {exc}") from exc

@@ -96,6 +96,9 @@ class ProfessorMediaTests(unittest.TestCase):
         render_patch = patch.object(generator, "_run", side_effect=render)
         self.renderer = render_patch.start()
         self.addCleanup(render_patch.stop)
+        wording_patch = patch.object(self.portal.Evaluator, "reword_question", side_effect=lambda prompt, previous: "Please answer: " + prompt)
+        self.reworder = wording_patch.start()
+        self.addCleanup(wording_patch.stop)
 
     def test_background_publication_waits_for_all_fixed_clips(self):
         faculty = self.client("prof_a")
@@ -124,7 +127,7 @@ class ProfessorMediaTests(unittest.TestCase):
         saved = faculty.get(f"/api/exams/{eid}").json()
         self.renderer.reset_mock()
         for q in saved["questions"]:
-            self.portal.PUBLISH_MEDIA.generate(q["question"], saved.get("examiner"))
+            self.portal.PUBLISH_MEDIA.generate(q["spoken_prompt"], saved.get("examiner"))
         self.renderer.assert_not_called()
         payload["questions"][1]["question"] = "Explain DNS"
         self.renderer.side_effect = RuntimeError("Failed to render")

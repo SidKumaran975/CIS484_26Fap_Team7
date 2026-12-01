@@ -193,7 +193,7 @@ class CourseTests(unittest.TestCase):
                 session = engine.start_session()
                 call_count = [0]
 
-                def fake_evaluate(question, objectives, response, chunks):
+                def fake_evaluate(question, objectives, response, chunks, **kwargs):
                     call_count[0] += 1
                     status = "met" if call_count[0] > 1 else "not_met"
                     return Evaluation(
