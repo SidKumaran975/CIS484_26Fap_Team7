@@ -179,15 +179,6 @@ label{display:block;font-size:15px;color:#e6dfee;margin-bottom:7px;font-weight:7
 /* ---------- builder ---------- */
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .form-grid .full{grid-column:1/-1}
-.checkrow{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 0;border-bottom:1px solid var(--line)}
-.checkrow:last-child{border-bottom:0}
-.switch{position:relative;width:44px;height:24px;flex:0 0 auto;margin:0}
-.switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:1}
-.slider{position:absolute;inset:0;border-radius:999px;background:#3a3044;transition:.2s}
-.slider:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;border-radius:50%;background:#fff;transition:.2s}
-.switch input:checked + .slider{background:var(--purple-bright)}
-.switch input:checked + .slider:before{transform:translateX(20px)}
-.switch input:focus-visible + .slider{outline:2px solid var(--purple-bright);outline-offset:2px}
 .builder-layout{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:18px;align-items:start}
 .builder-nav{padding:16px;position:sticky;top:24px}
 .builder-step{display:flex;gap:12px;padding:12px;border-radius:12px;color:var(--muted);width:100%;border:0;background:none;text-align:left}
@@ -385,6 +376,7 @@ summary{cursor:pointer;color:var(--muted)}
         <div><h1 id="courseTitle"></h1><p id="courseSub"></p></div>
         <div class="actions">
           <button class="btn secondary" data-action="edit-course">Edit Course</button>
+          <button class="btn danger" data-action="delete-course">Delete Course</button>
           <button class="btn" data-action="new-exam-for-course">+ New Exam</button>
         </div>
       </div>
@@ -452,27 +444,13 @@ summary{cursor:pointer;color:var(--muted)}
 
           <!-- 3 -->
           <div class="card panel section step-card" id="step-3">
-            <div class="section-head"><div><h2><span class="stepchip">3</span>Question Settings</h2><p>These become instructions in the prompt sent to Llama 3.</p></div></div>
+            <div class="section-head"><div><h2><span class="stepchip">3</span>Question Settings</h2></div></div>
             <div class="form-grid">
               <div class="full">
-                <label for="difficulty">Difficulty</label>
-                <select id="difficulty">
-                  <option value="intro">Introductory (recall and define)</option>
-                  <option value="intermediate" selected>Intermediate (explain and apply)</option>
-                  <option value="advanced">Advanced (analyze and evaluate)</option>
-                </select>
+                <label for="maxFollowUps">Maximum follow-ups per core question</label>
+                <input class="input" id="maxFollowUps" type="number" min="0" step="1" value="1" required aria-describedby="followUpHint">
+                <p class="sub" id="followUpHint">Enter 0 to turn off follow-ups. The examiner may ask fewer when the answer is complete.</p>
               </div>
-              <div class="full">
-                <label>Question Styles</label>
-                <div id="styles">
-                  <div class="checkrow"><div><strong>Explain a concept</strong><div class="sub">Student explains an idea in their own words.</div></div><label class="switch"><input type="checkbox" value="conceptual" checked aria-label="Explain a concept"><span class="slider"></span></label></div>
-                  <div class="checkrow"><div><strong>Apply to a scenario</strong><div class="sub">A short situation the student works through.</div></div><label class="switch"><input type="checkbox" value="application" checked aria-label="Apply to a scenario"><span class="slider"></span></label></div>
-                  <div class="checkrow"><div><strong>Compare and contrast</strong><div class="sub">Two related ideas side by side.</div></div><label class="switch"><input type="checkbox" value="compare" aria-label="Compare and contrast"><span class="slider"></span></label></div>
-                  <div class="checkrow"><div><strong>Defend a decision</strong><div class="sub">Student makes a choice and justifies it.</div></div><label class="switch"><input type="checkbox" value="justify" aria-label="Defend a decision"><span class="slider"></span></label></div>
-                  <div class="checkrow"><div><strong>Follow-up probe</strong><div class="sub">Generate one probing follow-up per question.</div></div><label class="switch"><input type="checkbox" id="followups" checked aria-label="Generate follow-up probes"><span class="slider"></span></label></div>
-                </div>
-              </div>
-              <div class="full"><label for="focus">Topics to Emphasize (optional, comma separated)</label><input class="input" id="focus" placeholder="normalization, ER diagrams, SQL joins"></div>
             </div>
             <button class="btn block" id="generateBtn" style="margin-top:18px">Generate Questions</button>
             <button class="btn secondary block" id="importQuestionsBtn" style="margin-top:10px">Import Premade Questions</button>
@@ -488,6 +466,12 @@ summary{cursor:pointer;color:var(--muted)}
               <div><h2><span class="stepchip">4</span>Review Questions</h2><p>Nothing reaches students until every question is approved and you publish. Edit anything.</p></div>
               <span class="badge purple" id="approvedCount"></span>
             </div>
+            <button class="btn secondary small" id="uploadRubricBtn" type="button">Upload rubric</button>
+            <input id="rubricFile" type="file" accept=".csv,text/csv" hidden>
+            <a class="btn secondary small" download="rubric-template.csv"
+              href="data:text/csv;charset=utf-8,Question%20Number%2CCriterion%2CMet%2CPartial%2CAccepted%20Variations%0A">Download CSV template</a>
+            <p class="sub">Use one row per criterion and match the question numbers below. Uploading replaces the rubric for each listed question.</p>
+            <p class="sub" id="rubricStatus" role="status"></p>
             <div id="questions"></div>
             <div class="review-foot">
               <button class="btn secondary" id="approveAllBtn">Approve All</button>
@@ -500,7 +484,7 @@ summary{cursor:pointer;color:var(--muted)}
           <div class="card builder-nav">
             <button class="builder-step active" data-step="1"><div class="stepnum">1</div><div><strong>Basics</strong><div class="sub">Name, course, timing</div></div></button>
             <button class="builder-step" data-step="2"><div class="stepnum">2</div><div><strong>Sources</strong><div class="sub">Course documents</div></div></button>
-            <button class="builder-step" data-step="3"><div class="stepnum">3</div><div><strong>Settings</strong><div class="sub">Difficulty and style</div></div></button>
+            <button class="builder-step" data-step="3"><div class="stepnum">3</div><div><strong>Settings</strong><div class="sub">Follow-up limit</div></div></button>
             <button class="builder-step" data-step="4"><div class="stepnum">4</div><div><strong>Review</strong><div class="sub">Approve and publish</div></div></button>
             <div class="preview-box">
               <strong>Generation Summary</strong>
@@ -660,9 +644,16 @@ const api = MOCK_MODE ? null : {
   indexStatus: cid => call(`/api/courses/${cid}/index`),
   indexCourse: cid => call(`/api/courses/${cid}/index`, { method: "POST" }),
   exams: cid => call(`/api/courses/${cid}/exams`),
+  deleteExam: eid => call(`/api/exams/${encodeURIComponent(eid)}`, { method: "DELETE" }),
   openExam: eid => call(`/api/exams/${eid}/edit`),
   generate: p => call("/api/exams/generate", json("POST", p)),
-  importQuestions: (p, file) => { const fd = new FormData(); fd.append("course_id", p.course_id); fd.append("title", p.title); fd.append("seconds_per_question", p.seconds_per_question); fd.append("file", file); return call("/api/exams/import", { method: "POST", body: fd }); },
+  importQuestions: (p, file) => { const fd = new FormData(); fd.append("course_id", p.course_id); fd.append("title", p.title); fd.append("seconds_per_question", p.seconds_per_question); fd.append("max_follow_ups", p.max_follow_ups); fd.append("file", file); return call("/api/exams/import", { method: "POST", body: fd }); },
+  previewRubric: (examId, count, file) => {
+    const form = new FormData();
+    form.append("question_count", count);
+    form.append("file", file);
+    return call(`/api/exams/${encodeURIComponent(examId)}/rubric/preview`, { method: "POST", body: form });
+  },
   regenerate: (eid, qid, p) => call(`/api/exams/${eid}/regenerate`, json("POST", { question_id: qid, ...p })),
   saveDraft: (eid, p) => call(`/api/exams/${eid}`, json("PUT", p)),
   publish: (eid, p) => call(`/api/exams/${eid}/publish`, json("POST", p)),
@@ -716,7 +707,7 @@ const mockApi = (() => {
   db.exams.push({ exam_id: "exam_" + hex(), course_id: "crs_demo000001", title: "Architecture Oral Exam", status: "published",
     created_at: ago(3), published_at: ago(2),
     settings: { course_id: "crs_demo000001", title: "Architecture Oral Exam", seconds_per_question: 180, material_ids: [], num_questions: 3,
-      difficulty: "intermediate", styles: ["conceptual", "application"], focus_topics: [], include_follow_ups: true },
+      max_follow_ups: 1 },
     questions: [0, 1, 2].map(() => mkQ(db.materials.filter(m => m.course_id === "crs_demo000001"), true)) });
 
   return {
@@ -742,6 +733,7 @@ const mockApi = (() => {
       .map(e => ({ exam_id: e.exam_id, title: e.title || "Untitled exam", status: e.status, created_at: e.created_at, published_at: e.published_at,
         question_count: e.questions.length, seconds_per_question: e.settings.seconds_per_question }))
       .sort((a, b) => b.created_at.localeCompare(a.created_at)); },
+    deleteExam: async eid => { db.exams = db.exams.filter(e => e.exam_id !== eid); return { ok: true }; },
     openExam: async eid => { await sleep(150); const e = db.exams.find(e => e.exam_id === eid); if (!e) throw new Error("Exam not found.");
       return JSON.parse(JSON.stringify({ exam_id: e.exam_id, course_id: e.course_id, status: e.status, settings: e.settings, questions: e.questions })); },
     generate: async p => { const docs = docsFor(p.course_id, p.material_ids); await sleep(1800);
@@ -749,6 +741,7 @@ const mockApi = (() => {
         settings: { ...p }, questions: Array.from({ length: p.num_questions }, () => mkQ(docs, p.include_follow_ups)) };
       db.exams.push(e); return JSON.parse(JSON.stringify({ exam_id: e.exam_id, questions: e.questions })); },
     importQuestions: async () => { throw new Error("DOCX import is available when connected to the server."); },
+    previewRubric: async () => { throw new Error("Rubric upload is available when connected to the server."); },
     regenerate: async (eid, qid, p) => { await sleep(1100); return mkQ(docsFor(p.course_id, p.material_ids), p.include_follow_ups); },
     saveDraft: async (eid, p) => { await sleep(300); const e = db.exams.find(e => e.exam_id === eid);
       Object.assign(e, { title: p.title, settings: { ...p, questions: undefined }, questions: p.questions }); return { ok: true }; },
@@ -797,6 +790,7 @@ document.addEventListener("click", e => {
   const act = a.dataset.action;
   if (act === "new-course") openCourseModal(null);
   if (act === "edit-course") openCourseModal(courseById(state.courseId));
+  if (act === "delete-course") deleteCourse(courseById(state.courseId));
   if (act === "new-exam") newExam(null);
   if (act === "new-exam-for-course") newExam(state.courseId);
   if (act === "new-exam-in") newExam(a.dataset.id);
@@ -855,16 +849,19 @@ $("saveCourseBtn").onclick = async () => {
   finally { btn.disabled = false; }
 };
 ["cCode", "cName"].forEach(id => $(id).addEventListener("keydown", e => { if (e.key === "Enter") $("saveCourseBtn").click(); }));
-$("deleteCourseBtn").onclick = async () => {
-  const c = editingCourse; closeModal("courseModal");
-  const extra = c.published ? ` Its ${plural(c.published, "published exam")} will disappear for students.` : "";
-  if (!await confirmAction(`Delete ${c.code}?`, `This permanently deletes the course, its ${plural(c.documents, "document")} and ${plural(c.exams, "exam")}.${extra}`, "Delete Course")) return;
+$("deleteCourseBtn").onclick = () => {
+  closeModal("courseModal");
+  deleteCourse(editingCourse);
+};
+async function deleteCourse(c) {
+  if (!c || !await confirmAction(`Delete ${c.code}?`, `This removes the course, deletes its ${plural(c.documents, "document")}, and removes its ${plural(c.exams, "exam")} from the portal. Students lose access to any published exams.`, "Delete Course")) return;
+  const resetBuilder = $("courseSel").value === c.id || state.b.courseId === c.id;
   try {
     await API.deleteCourse(c.id); await loadCourses();
-    if ($("courseSel").value === c.id || state.b.courseId === c.id) newExam(null, { silent: true });
+    if (resetBuilder) newExam(null, { silent: true });
     toast(`${c.code} deleted`); renderDashboard(); show("dashboard");
   } catch (e) { toast(e.message); }
-};
+}
 
 /* ============ DASHBOARD ============ */
 async function renderDashboard() {
@@ -1067,9 +1064,37 @@ async function renderCourseExams() {
       <h3>${esc(e.title)}</h3>
       <div class="course-meta"><span>${plural(e.question_count, "question")}</span><span>•</span><span>${Math.round(e.seconds_per_question / 60)} min per question</span></div>
       <div class="course-footer">${e.status === "published" ? `<span class="badge green">Published</span>` : `<span class="badge purple">Draft</span>`}
-        <button class="btn secondary small" data-action="open-exam" data-id="${esc(e.exam_id)}">Open Exam →</button></div>
+        <div class="actions">
+          <button class="btn secondary small" data-action="open-exam" data-id="${esc(e.exam_id)}">Open Exam →</button>
+          <button class="btn danger small" data-delete-exam="${esc(e.exam_id)}">Delete Exam</button>
+        </div></div>
     </div>`).join("")
     : `<div class="card empty" style="grid-column:1/-1"><strong>No exams for this course yet</strong><p>Generate questions from this course's documents.</p><button class="btn" data-action="new-exam-for-course">+ New Exam</button></div>`;
+  $("courseExams").querySelectorAll("[data-delete-exam]").forEach(button => {
+    button.onclick = async () => {
+      const exam = exams.find(item => item.exam_id === button.dataset.deleteExam);
+      const detail = exam.status === "published"
+        ? "This removes the exam from the portal and ends student access. Recorded attempts are retained."
+        : "This removes the draft from the course.";
+      if (!await confirmAction(`Delete ${exam.title}?`, detail, "Delete Exam")) return;
+      button.disabled = true;
+      try {
+        await API.deleteExam(exam.exam_id);
+        if (state.b.examId === exam.exam_id) newExam(cid, { silent: true });
+        await loadCourses();
+        if (cid === state.courseId) {
+          const course = courseById(cid);
+          if (course) $("courseSub").textContent = [course.term, plural(course.documents, "document"), plural(course.exams, "exam")].filter(Boolean).join(" • ");
+          await renderCourseExams();
+        }
+        toast("Exam deleted");
+      } catch (error) {
+        toast(error.message);
+      } finally {
+        button.disabled = false;
+      }
+    };
+  });
 }
 
 /* ============ EXAM BUILDER ============ */
@@ -1080,23 +1105,20 @@ function settings() {
     seconds_per_question: Math.round(Math.min(30, Math.max(1, Number($("duration").value) || 3)) * 60),
     material_ids: [...document.querySelectorAll("#sourceDocs input[data-mid]:checked")].map(c => c.dataset.mid),
     num_questions: Math.min(20, Math.max(1, Number($("numQ").value) || 5)),
-    difficulty: $("difficulty").value,
-    styles: [...document.querySelectorAll("#styles input[value]:checked")].map(c => c.value),
-    focus_topics: $("focus").value.split(",").map(s => s.trim()).filter(Boolean),
-    include_follow_ups: $("followups").checked,
+    max_follow_ups: $("maxFollowUps").valueAsNumber,
+    include_follow_ups: false,
   };
 }
 
 function resetBuilderState() {
   state.b = { examId: null, status: null, questions: [], materials: [], courseId: null };
+  $("rubricStatus").textContent = "";
   $("questions").innerHTML = ""; $("step-4").classList.add("hidden"); hideStatus();
 }
 function newExam(courseId, { keep = false, silent = false } = {}) {
   resetBuilderState();
   if (!keep) {
-    $("title").value = ""; $("numQ").value = 5; $("duration").value = 3; $("difficulty").value = "intermediate"; $("focus").value = "";
-    document.querySelectorAll("#styles input[value]").forEach(i => i.checked = ["conceptual", "application"].includes(i.value));
-    $("followups").checked = true;
+    $("title").value = ""; $("numQ").value = 5; $("duration").value = 3; $("maxFollowUps").value = 1;
   }
   fillCourseSelect(courseId || (keep ? $("courseSel").value : "") || (state.courses.length === 1 ? state.courses[0].id : ""));
   if (courseId) $("courseSel").value = courseId;
@@ -1112,9 +1134,7 @@ async function openExam(examId) {
     fillCourseSelect(e.course_id); $("courseSel").value = e.course_id;
     $("title").value = s.title || ""; $("numQ").value = s.num_questions || e.questions.length || 5;
     $("duration").value = Math.round((s.seconds_per_question || 180) / 60);
-    $("difficulty").value = s.difficulty || "intermediate"; $("focus").value = (s.focus_topics || []).join(", ");
-    document.querySelectorAll("#styles input[value]").forEach(i => i.checked = (s.styles || ["conceptual"]).includes(i.value));
-    $("followups").checked = s.include_follow_ups !== false;
+    $("maxFollowUps").value = s.max_follow_ups ?? 1;
     await renderSourceDocs(s.material_ids || []);
     state.b.questions = e.questions.map(q => ({ ...q, approved: e.status === "published" }));
     show("builder"); renderQuestions(); $("step-4").classList.remove("hidden");
@@ -1150,21 +1170,20 @@ $("courseSel").onchange = () => {
   renderSourceDocs();
 };
 $("manageDocsBtn").onclick = () => openCourse($("courseSel").value);
-["title", "numQ", "duration", "difficulty", "focus"].forEach(id => $(id).addEventListener("input", updateBuilderChrome));
-document.querySelectorAll("#styles input").forEach(i => i.addEventListener("change", updateBuilderChrome));
+["title", "numQ", "duration", "maxFollowUps"].forEach(id => $(id).addEventListener("input", updateBuilderChrome));
 
 function updateBuilderChrome() {
   const s = settings(), c = courseById(s.course_id);
   const total = state.b.materials.length, picked = s.material_ids.length;
   const qs = state.b.questions, approved = qs.filter(q => q.approved).length;
-  const label = { intro: "Introductory", intermediate: "Intermediate", advanced: "Advanced" }[s.difficulty];
+  const validLimit = $("maxFollowUps").validity.valid;
   $("builderSub").textContent = c ? `${c.code} · ${c.name}` : "Generate questions from a course's documents, review them, then publish.";
   $("summary").innerHTML = [
     ["Course", c ? c.code : "—"], ["Documents", c ? `${picked} of ${total}` : "—"], ["Questions", s.num_questions],
-    ["Difficulty", label], ["Styles", s.styles.length || "none"], ["Follow-ups", s.include_follow_ups ? "On" : "Off"],
+    ["Max follow-ups", validLimit ? s.max_follow_ups : "—"],
     ["Status", state.b.status === "published" ? "Published" : state.b.examId ? "Draft" : "Not generated"],
   ].map(([k, v]) => `<li><span>${k}</span><span>${esc(v)}</span></li>`).join("");
-  const done = { 1: !!(s.title && c), 2: !!(c && picked), 3: s.styles.length > 0, 4: qs.length > 0 && approved === qs.length };
+  const done = { 1: !!(s.title && c), 2: !!(c && picked), 3: validLimit, 4: qs.length > 0 && approved === qs.length };
   const firstOpen = [1, 2, 3, 4].find(n => !done[n]) || 4;
   document.querySelectorAll(".builder-step").forEach(b => {
     const n = Number(b.dataset.step);
@@ -1177,6 +1196,7 @@ function updateBuilderChrome() {
   $("saveDraftBtn").disabled = !state.b.examId || state.busy;
   $("generateBtn").disabled = state.busy;
   $("importQuestionsBtn").disabled = state.busy;
+  $("uploadRubricBtn").disabled = state.busy || !state.b.examId || !qs.length;
   $("approvedCount").textContent = qs.length ? `${approved} of ${qs.length} approved` : "";
   $("approvedCount").className = "badge " + (qs.length && approved === qs.length ? "green" : "purple");
 }
@@ -1189,12 +1209,12 @@ function hideStatus() { $("status").className = "status hidden"; }
 function setBusy(b) { state.busy = b; updateBuilderChrome(); }
 
 $("generateBtn").onclick = async () => {
+  if (!$("maxFollowUps").reportValidity()) return;
   const s = settings();
   if (!s.course_id) return showStatus("error", "Pick a course first.");
   if (!s.title) { $("title").focus(); return showStatus("error", "Give the exam a name."); }
   if (!state.b.materials.length) return showStatus("error", `${courseById(s.course_id).code} has no documents. Upload some in step 2.`);
   if (!s.material_ids.length) return showStatus("error", "Select at least one document in step 2.");
-  if (!s.styles.length) return showStatus("error", "Turn on at least one question style.");
   if (state.b.questions.length && !await confirmAction("Replace these questions?",
       "Generating again creates a new draft. The current draft stays saved under the course's Exams tab.", "Generate New")) return;
   setBusy(true);
@@ -1213,6 +1233,7 @@ $("generateBtn").onclick = async () => {
 };
 
 $("importQuestionsBtn").onclick = () => {
+  if (!$("maxFollowUps").reportValidity()) return;
   const s = settings();
   if (!s.course_id) return showStatus("error", "Pick a course first.");
   $("questionFile").click();
@@ -1221,6 +1242,7 @@ $("questionFile").onchange = async () => {
   const file = $("questionFile").files[0];
   $("questionFile").value = "";
   if (!file) return;
+  if (!$("maxFollowUps").reportValidity()) return;
   const s = settings();
   if (state.b.questions.length && !await confirmAction("Import a new question list?",
       "This creates a new draft. The current draft stays saved under the course's Exams tab.", "Import")) return;
@@ -1240,6 +1262,44 @@ $("questionFile").onchange = async () => {
   finally { $("importQuestionsBtn").textContent = "Import Premade Questions"; setBusy(false); }
 };
 
+$("uploadRubricBtn").onclick = () => $("rubricFile").click();
+$("rubricFile").onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  const builder = state.b;
+  const examId = builder.examId;
+  const questions = [...builder.questions];
+  const status = $("rubricStatus");
+  setBusy(true);
+  status.textContent = "Reading rubric…";
+  try {
+    const result = await API.previewRubric(examId, questions.length, file);
+    if (state.b !== builder || builder.examId !== examId || builder.questions.length !== questions.length ||
+        questions.some((q, i) => builder.questions[i] !== q)) {
+      status.textContent = "The question list changed. Upload the rubric again for the current questions.";
+      return;
+    }
+    const entries = Object.entries(result.criteria_by_question);
+    for (const [number, rubric] of entries) {
+      const question = questions[Number(number) - 1];
+      question.rubric = rubric;
+      question.approved = false;
+    }
+    renderQuestions();
+    status.textContent = `Rubric loaded for ${entries.length} of ${questions.length} questions. Review the criteria below, then save or publish.`;
+  } catch (err) {
+    status.textContent = "Rubric upload failed. " + err.message;
+  } finally {
+    setBusy(false);
+  }
+};
+
+const rubricFields = [
+  ["criterion", "Criterion"], ["met", "What earns met"], ["partial", "What earns partial"],
+  ["accepted_variations", "Accepted wording variations"],
+];
+
 function renderQuestions() {
   const box = $("questions"); box.innerHTML = "";
   state.b.questions.forEach((q, i) => {
@@ -1256,23 +1316,50 @@ function renderQuestions() {
       </div>
       <label for="q${i}">Question (read aloud by the avatar)</label>
       <textarea id="q${i}" rows="2" data-field="question">${esc(q.question)}</textarea>
-      <label for="k${i}">Key points a strong answer covers (one per line, never shown to students)</label>
-      <textarea id="k${i}" rows="3" data-field="key_points">${esc((q.key_points || []).join("\n"))}</textarea>
+      ${q.rubric?.length ? `
+        <p class="sub">Exam rubric (private)</p>
+        ${q.rubric.map((criterion, j) => `
+          <fieldset>
+            <legend>Criterion ${j + 1}</legend>
+            ${rubricFields.map(([field, label]) => `
+              <label for="rubric-${i}-${j}-${field}">${label}</label>
+              <textarea id="rubric-${i}-${j}-${field}" data-criterion="${j}" data-field="${field}" maxlength="2000" rows="2">${esc(criterion[field] || "")}</textarea>
+            `).join("")}
+            <button class="btn secondary small" type="button" data-remove-criterion="${j}">Remove criterion</button>
+          </fieldset>
+        `).join("")}
+      ` : `
+        <label for="k${i}">Key points a strong answer covers (one per line, never shown to students)</label>
+        <textarea id="k${i}" rows="3" data-field="key_points">${esc((q.key_points || []).join("\n"))}</textarea>
+        <p class="sub" style="color:var(--warning)" data-rubric-warning ${q.key_points?.some(point => point.trim()) ? "hidden" : ""}>No question-specific criteria. The AI will use the generic grading criterion.</p>
+      `}
       ${q.follow_up !== undefined && q.follow_up !== null ? `<label for="f${i}">Follow-up probe</label><textarea id="f${i}" rows="1" data-field="follow_up">${esc(q.follow_up)}</textarea>` : ""}
       <details><summary>Source: ${esc(q.source_file || "unknown")}</summary><div class="source">${esc(q.source_excerpt || "No excerpt saved.")}</div></details>`;
     div.querySelectorAll("textarea").forEach(t => t.addEventListener("input", () => {
       const f = t.dataset.field;
-      q[f] = f === "key_points" ? t.value.split("\n").map(s => s.trim()).filter(Boolean) : t.value;
+      if (t.dataset.criterion !== undefined) q.rubric[Number(t.dataset.criterion)][f] = t.value;
+      else if (f === "key_points") {
+        q.key_points = t.value.split("\n").map(s => s.trim()).filter(Boolean);
+        div.querySelector("[data-rubric-warning]").hidden = q.key_points.length > 0;
+      } else q[f] = t.value;
       if (q.approved) { q.approved = false; div.classList.remove("approved");
         div.querySelector(".q-head .badge").outerHTML = `<span class="badge purple">Needs review</span>`;
         const a = div.querySelector('[data-act="approve"]'); a.textContent = "Approve"; a.classList.remove("secondary"); updateBuilderChrome(); }
     }));
+    div.querySelectorAll("[data-remove-criterion]").forEach(button => {
+      button.onclick = () => {
+        q.rubric.splice(Number(button.dataset.removeCriterion), 1);
+        q.approved = false;
+        renderQuestions();
+      };
+    });
     div.querySelector('[data-act="approve"]').onclick = () => { q.approved = !q.approved; renderQuestions(); };
     div.querySelector('[data-act="delete"]').onclick = async () => {
       if (!await confirmAction(`Delete question ${i + 1}?`, "It's removed from this exam. Regenerate instead if you want a replacement.")) return;
       state.b.questions.splice(i, 1); renderQuestions();
     };
     div.querySelector('[data-act="regen"]').onclick = async e => {
+      if (!$("maxFollowUps").reportValidity()) return;
       const btn = e.currentTarget; btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Working';
       try { const nq = await API.regenerate(state.b.examId, q.id, settings()); state.b.questions[i] = { ...nq, approved: false }; }
       catch (err) { showStatus("error", "Regenerate failed: " + esc(err.message)); }
@@ -1288,12 +1375,14 @@ $("approveAllBtn").onclick = () => { state.b.questions.forEach(q => q.approved =
 function examPayload() { return { ...settings(), questions: state.b.questions.map(({ approved, ...q }) => q) }; }
 $("saveDraftBtn").onclick = async () => {
   if (!state.b.examId) return;
+  if (!$("maxFollowUps").reportValidity()) return;
   const btn = $("saveDraftBtn"); btn.disabled = true;
   try { await API.saveDraft(state.b.examId, examPayload()); toast(state.b.status === "published" ? "Saved. Publish again to update what students see." : "Draft saved"); }
   catch (e) { showStatus("error", "Save failed: " + esc(e.message)); }
   finally { updateBuilderChrome(); }
 };
 async function publish() {
+  if (!$("maxFollowUps").reportValidity()) return;
   if (!$("title").value.trim()) { $("title").focus(); return showStatus("error", "Give the exam a name before publishing."); }
   setBusy(true); showStatus("info", '<span class="spinner"></span>Publishing…');
   try {

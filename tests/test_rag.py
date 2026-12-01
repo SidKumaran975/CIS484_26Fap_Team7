@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import unittest
 from types import SimpleNamespace
@@ -11,9 +12,10 @@ from rag.course import load_assessment
 from rag.engine import AssessmentEngine
 from rag.evaluator import choose_action
 from rag.extractors import extract_file
-from rag.faculty import assessment_from_exam
+from rag.faculty import FacultyAssessmentManager, assessment_from_exam
 from rag.index import CourseIndex, chunk_text
 from rag.media import MediaGenerator
+from rag.rubric import parse_rubric_csv
 from rag.schemas import Citation, CriterionResult, Evaluation
 from rag.sessions import SessionStore
 
@@ -26,6 +28,23 @@ def fake_embeddings(texts: list[str]) -> list[list[float]]:
 
 
 class CourseTests(unittest.TestCase):
+    def test_published_exam_overrides_the_default_follow_up_limit(self):
+        with TemporaryDirectory() as directory:
+            settings = Settings(session_db_path=Path(directory) / "sessions.sqlite3", max_follow_ups=1)
+            manager = FacultyAssessmentManager(settings)
+            exam = {
+                "course_id": "crs_test",
+                "questions": [{"id": "Q1", "question": "Explain atomicity."}],
+            }
+            with patch("rag.faculty.load_published_exam", return_value=(exam, None)), patch(
+                "rag.faculty.AssessmentEngine"
+            ) as engine:
+                for limit, expected in [(None, 1), (0, 0), (3, 3)]:
+                    with self.subTest(limit=limit):
+                        exam["max_follow_ups"] = limit
+                        manager.engine_for_exam("exam_0123456789")
+                        self.assertEqual(engine.call_args.args[0].max_follow_ups, expected)
+
     def test_session_database_migrates_existing_schema(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "sessions.sqlite3"
@@ -110,6 +129,30 @@ class CourseTests(unittest.TestCase):
             )
             self.assertEqual(store.list_for_exams(["exam_other"]), [])
 
+    def test_uploaded_rubric_replaces_key_points_and_preserves_grading_guidance(self):
+        uploaded = parse_rubric_csv(
+            b"Question Number,Criterion,Met,Partial,Accepted Variations\n"
+            b'1,Expand CPU,Central Processing Unit,Gives only part of the expansion,Accept Unit or Units\n'
+            b'2,Explain Wi-Fi,"Connects devices wirelessly, without cables",,\n',
+            2,
+        )
+        assessment = assessment_from_exam({
+            "course_id": "crs_test",
+            "questions": [
+                {"id": "cpu", "question": "What does CPU stand for?", "key_points": ["Old key"], "rubric": uploaded[1]},
+                {"id": "wifi", "question": "What does Wi-Fi let you do?", "rubric": uploaded[2]},
+            ],
+        })
+        cpu, wifi = (question.rubric[0] for question in assessment.questions)
+        self.assertEqual(cpu.id, "cpu_R1")
+        self.assertEqual(cpu.description, "Expand CPU")
+        self.assertEqual(cpu.met, "Central Processing Unit")
+        self.assertEqual(cpu.partial, "Gives only part of the expansion")
+        self.assertEqual(cpu.accepted_variations, "Accept Unit or Units")
+        self.assertEqual(wifi.met, "Connects devices wirelessly, without cables")
+        with self.assertRaisesRegex(ValueError, "reference a question"):
+            parse_rubric_csv(b"Question Number,Criterion\n3,Out of bounds\n", 2)
+
     def test_analytics_records_per_run_metrics(self):
         with TemporaryDirectory() as directory:
             store = AnalyticsStore(Path(directory) / "analytics.sqlite3", 30.0)
@@ -190,11 +233,28 @@ class CourseTests(unittest.TestCase):
             try:
                 engine.index._embed = fake_embeddings
                 self.assertTrue(engine.publish_course().ready)
-                session = engine.start_session()
+                first_prompt = "How would you explain ACID compliance for a database transaction?"
+                other_prompt = "What does it mean for database transactions to comply with ACID?"
+                second_prompt = "How would you explain normalization and its purpose?"
+                with patch.object(engine.evaluator.client, "chat") as chat:
+                    chat.side_effect = [
+                        SimpleNamespace(message=SimpleNamespace(content=json.dumps({"question": prompt})))
+                        for prompt in (
+                            first_prompt,
+                            first_prompt.upper().rstrip("?") + "!",
+                            other_prompt,
+                        )
+                    ]
+                    session = engine.start_session()
+                    repeated_exam = engine.start_session()
+                    self.assertEqual(session["prompt"], first_prompt)
+                    self.assertEqual(repeated_exam["prompt"], other_prompt)
                 call_count = [0]
 
-                def fake_evaluate(question, objectives, response, chunks):
+                def fake_evaluate(question, objectives, response, chunks, *, exchanges):
                     call_count[0] += 1
+                    self.assertEqual(len(exchanges), call_count[0])
+                    self.assertEqual(exchanges[0]["question"], first_prompt)
                     status = "met" if call_count[0] > 1 else "not_met"
                     return Evaluation(
                         criterion_results=[
@@ -207,6 +267,7 @@ class CourseTests(unittest.TestCase):
                         ],
                         uncertainty="low",
                         suggested_follow_up="Can you name all four ACID properties?",
+                        follow_up_essential_question="What are the four ACID properties?",
                         citations=[
                             Citation(
                                 source=chunks[0].source,
@@ -222,20 +283,27 @@ class CourseTests(unittest.TestCase):
                 )
                 self.assertEqual(first["action"], "probe")
                 self.assertEqual(first["next_question_id"], "Q001")
-                second = engine.submit_response(
-                    session["session_id"],
-                    "Consistency, isolation, and durability are also required.",
-                )
+                with patch.object(engine.evaluator, "reword_question", return_value=second_prompt):
+                    second = engine.submit_response(
+                        session["session_id"],
+                        "Consistency, isolation, and durability are also required.",
+                    )
                 self.assertEqual(second["action"], "move_on")
                 self.assertEqual(second["next_question_id"], "Q002")
+                self.assertEqual(second["next_prompt"], second_prompt)
                 saved = engine.sessions.list_for_exams(["exam_0123456789"])
+                answered = next(item for item in saved if item["id"] == session["session_id"])
                 prompts = [
-                    message["text"]
-                    for message in saved[0]["messages"]
+                    (message["text"], message["essential_question"])
+                    for message in answered["messages"]
                     if message["speaker"] == "examiner"
                 ]
-                self.assertEqual(prompts[0], "What is ACID compliance in database transactions?")
-                self.assertEqual(prompts[1], "Can you name all four ACID properties?")
+                self.assertEqual(prompts[0], (
+                    first_prompt, engine.assessment.questions[0].prompt
+                ))
+                self.assertEqual(prompts[1], (
+                    "Can you name all four ACID properties?", "What are the four ACID properties?"
+                ))
             finally:
                 engine.close()
 
@@ -255,7 +323,8 @@ class CourseTests(unittest.TestCase):
             try:
                 engine.index._embed = fake_embeddings
                 engine.publish_course()
-                session = engine.start_session()
+                with patch.object(engine.evaluator, "reword_question", return_value="What does ACID mean for database transactions?"):
+                    session = engine.start_session()
                 question = engine.assessment.questions[0]
                 evaluation = Evaluation(
                     criterion_results=[
@@ -278,6 +347,10 @@ class CourseTests(unittest.TestCase):
                 self.assertEqual(result["action"], "probe")
                 self.assertEqual(result["next_prompt"], prompt)
                 self.assertEqual(result["evaluation"]["suggested_follow_up"], prompt)
+                self.assertEqual(
+                    result["evaluation"]["follow_up_essential_question"],
+                    "What does transaction durability mean?",
+                )
                 self.assertEqual(engine.sessions.get(session["session_id"])["current_prompt"], prompt)
                 payload = chat.call_args.kwargs["messages"][1]["content"]
                 self.assertIn("durability", payload)

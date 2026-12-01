@@ -30,6 +30,20 @@ class SessionStore:
     def _initialize(self) -> None:
         initialize_database(self.path)
 
+    def previous_question_prompts(
+        self, course_id: str, exam_id: str | None, question_id: str, essential_question: str
+    ) -> list[str]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT i.ActualQuestionTxt, max(s.created_at) AS latest "
+                "FROM INTERACTION i JOIN assessment_sessions s ON s.id = i.SessionID "
+                "WHERE s.course_id = ? AND s.exam_id IS ? "
+                "AND i.ExternalQuestionID = ? AND i.EssentialQuestion = ? "
+                "GROUP BY i.ActualQuestionTxt ORDER BY latest DESC",
+                (course_id, exam_id, question_id, essential_question),
+            ).fetchall()
+        return [row["ActualQuestionTxt"] for row in rows]
+
     def create(
         self,
         course_id: str,
@@ -106,14 +120,17 @@ class SessionStore:
             raise KeyError(session_id)
         return dict(row)
 
-    def transcripts_for_question(self, session_id: str, question_id: str) -> list[str]:
+    def exchanges_for_question(self, session_id: str, question_id: str) -> list[dict[str, str]]:
         with self._connection() as connection:
             rows = connection.execute(
-                "SELECT transcript FROM assessment_turns "
+                "SELECT prompt, transcript FROM assessment_turns "
                 "WHERE session_id = ? AND question_id = ? ORDER BY turn_number",
                 (session_id, question_id),
             ).fetchall()
-        return [str(row["transcript"]) for row in rows]
+        return [{"question": str(row["prompt"]), "answer": str(row["transcript"])} for row in rows]
+
+    def transcripts_for_question(self, session_id: str, question_id: str) -> list[str]:
+        return [exchange["answer"] for exchange in self.exchanges_for_question(session_id, question_id)]
 
     def record_turn_and_update(
         self,

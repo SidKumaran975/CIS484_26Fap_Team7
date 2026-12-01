@@ -262,6 +262,8 @@ async def submit_answer(
                     add_media, response, app.state.media, "next_prompt", engine.examiner
                 )
                 retain_question_video(response, engine)
+            # Evaluation reasons can quote the private grading rubric.
+            response.pop("evaluation", None)
             return response
     except KeyError as exc:
         raise HTTPException(

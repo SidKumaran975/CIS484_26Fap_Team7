@@ -126,11 +126,14 @@ class RecordingERDTests(unittest.TestCase):
         c.close()
         initialize_database(self.path)
         with connect(self.path) as c:
-            self.assertEqual(c.execute('SELECT max(version) FROM schema_migrations').fetchone()[0],6)
+            self.assertEqual(c.execute('SELECT max(version) FROM schema_migrations').fetchone()[0],7)
             self.assertEqual(c.execute('SELECT transcript FROM assessment_turns').fetchone()[0],'all or nothing')
             self.assertEqual(json.loads(c.execute('SELECT Evaluation FROM INTERACTION').fetchone()[0])['feedback'],'Good answer')
             self.assertTrue(c.execute('SELECT count(*) FROM LEGACY_ERD_FIELDS').fetchone()[0])
             self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(),[])
+            questions = [{'id': 'Q1', 'question': 'Explain atomicity', 'key_points': ['All or nothing']}]
+            c.execute("UPDATE exams SET questions=? WHERE id='e'", (json.dumps(questions),))
+            self.assertEqual(json.loads(c.execute("SELECT questions FROM exams WHERE id='e'").fetchone()[0]), questions)
 
 
 if __name__ == '__main__':

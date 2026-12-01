@@ -43,16 +43,18 @@ from starlette.concurrency import run_in_threadpool
 
 import auth
 from auth import current_user, home_for, require_faculty, require_user
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter, field_validator
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from rag.analytics import AnalyticsStore, record_ollama_call
+from rag.config import Settings
 from rag.index import CourseIndex
 from rag.profiles import profile_paths, save_profile
 from rag.question_import import parse_question_file
+from rag.rubric import ExamCriterion, parse_rubric_csv
 from rag.sessions import SessionStore
 from rag.database import database_path, initialize_database, connect, save_avatar, save_publication, read_publication
 
@@ -338,6 +340,7 @@ class GenerateRequest(BaseModel):
     styles: list[str] = ["conceptual"]
     focus_topics: list[str] = []
     include_follow_ups: bool = True
+    max_follow_ups: int | None = Field(default=None, ge=0)
 
 
 class RegenerateRequest(GenerateRequest):
@@ -346,6 +349,17 @@ class RegenerateRequest(GenerateRequest):
 
 class PublishRequest(GenerateRequest):
     questions: list[dict]
+
+    @field_validator("questions")
+    @classmethod
+    def validate_rubrics(cls, questions: list[dict]) -> list[dict]:
+        adapter = TypeAdapter(list[ExamCriterion])
+        for question in questions:
+            if "rubric" in question:
+                question["rubric"] = [
+                    criterion.model_dump() for criterion in adapter.validate_python(question["rubric"])
+                ]
+        return questions
 
 
 # ================= OWNERSHIP HELPERS =================
@@ -781,8 +795,21 @@ def list_course_exams(course_id: str, user: dict = Depends(require_faculty)):
 @app.get("/api/exams/{exam_id}/edit")
 def open_exam_for_editing(exam_id: str, user: dict = Depends(require_faculty)):
     row = get_exam_row(exam_id, user)
+    settings = json.loads(row["settings"] or "{}")
+    if settings.get("max_follow_ups") is None:
+        settings["max_follow_ups"] = Settings.max_follow_ups
     return {"exam_id": row["id"], "course_id": row["course_id"], "status": row["status"],
-            "settings": json.loads(row["settings"] or "{}"), "questions": json.loads(row["questions"] or "[]")}
+            "settings": settings, "questions": json.loads(row["questions"] or "[]")}
+
+
+@app.delete("/api/exams/{exam_id}")
+def delete_exam(exam_id: str, user: dict = Depends(require_faculty)):
+    get_exam_row(exam_id, user)
+    with db() as c:
+        # The compatibility view marks the exam deleted and retains its audit records.
+        c.execute("DELETE FROM exams WHERE id=?", (exam_id,))
+        (EXAMS_DIR / f"{exam_id}.json").unlink(missing_ok=True)
+    return {"ok": True}
 
 
 @app.post("/api/exams/generate")
@@ -817,6 +844,7 @@ async def import_questions(
     course_id: str = Form(...),
     title: str = Form(""),
     seconds_per_question: int = Form(180),
+    max_follow_ups: int | None = Form(None, ge=0),
     file: UploadFile = File(...),
     user: dict = Depends(require_faculty),
 ):
@@ -854,6 +882,7 @@ async def import_questions(
         material_ids=material_ids,
         num_questions=len(questions),
         include_follow_ups=any("follow_up" in question for question in questions),
+        max_follow_ups=max_follow_ups,
     )
     exam_id = "exam_" + uuid.uuid4().hex[:10]
     with db() as c:
@@ -897,6 +926,26 @@ async def regenerate(exam_id: str, s: RegenerateRequest, user: dict = Depends(re
     with db() as c:
         c.execute("UPDATE exams SET questions=? WHERE id=?", (json.dumps(existing), exam_id))
     return q
+
+
+@app.post("/api/exams/{exam_id}/rubric/preview")
+async def preview_rubric(
+    exam_id: str,
+    question_count: int = Form(..., ge=1),
+    file: UploadFile = File(...),
+    user: dict = Depends(require_faculty),
+):
+    get_exam_row(exam_id, user)
+    if Path(file.filename or "").suffix.lower() != ".csv":
+        raise HTTPException(415, "Upload a CSV rubric.")
+    limit = 1024 * 1024
+    data = await file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(413, "The rubric CSV must be no larger than 1 MB.")
+    try:
+        return {"criteria_by_question": parse_rubric_csv(data, question_count)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.put("/api/exams/{exam_id}")
@@ -981,11 +1030,13 @@ def publish(exam_id: str, s: PublishRequest, user: dict = Depends(require_facult
         "term": course["term"],
         "title": s.title,
         "seconds_per_question": s.seconds_per_question,
+        "max_follow_ups": s.max_follow_ups,
         "published_at": published,
         "professor_id": user["id"],
         "examiner": {"professor_id": user["id"], "media_version": profile["version"]} if profile else None,
         "questions": [
             {"id": q.get("id"), "question": q.get("question", ""), "key_points": q.get("key_points", []),
+             "rubric": q.get("rubric", []),
              "follow_up": q.get("follow_up"), "source_file": q.get("source_file")}
             for q in s.questions
         ],
@@ -1008,7 +1059,7 @@ def publish(exam_id: str, s: PublishRequest, user: dict = Depends(require_facult
 
 # ================= EXAMS (student side reads) =================
 # Any signed-in user can read published exams. Students get the questions only:
-# key_points is the answer key and must never reach a student's browser.
+# Key points and uploaded rubrics are private answer keys.
 # Other pipeline stages can also read faculty-portal/exams/<id>.json from disk.
 STUDENT_FIELDS = ("id", "question", "follow_up")
 

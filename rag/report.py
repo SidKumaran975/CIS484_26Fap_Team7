@@ -21,6 +21,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .rubric import exam_question_criteria
+
 # Best status first. A key point keeps the best status reached in any turn,
 # so a follow-up that draws out a missing idea counts toward attainment.
 STATUS_RANK = {"met": 3, "partial": 2, "not_met": 1, "insufficient_evidence": 0}
@@ -162,12 +164,9 @@ def build_attainment_report(exam: dict, session: dict, turns: list[dict]) -> dic
         # criterion_id in the grading matches a key point here.
         question_id = str(raw.get("id") or f"Q{number:03d}")
         essential = str(raw.get("question", "") or "").strip()
-        texts = [str(p).strip() for p in raw.get("key_points", []) or [] if str(p).strip()]
-        if not texts:
-            texts = ["The response directly and accurately addresses the question."]
         key_points = [
-            {"criterion_id": f"{question_id}_R{index}", "text": text}
-            for index, text in enumerate(texts, start=1)
+            {"criterion_id": criterion.id, "text": criterion.description}
+            for criterion in exam_question_criteria(raw, question_id)
         ]
         question_turns = turns_by_question.get(question_id, [])
         exchanges = []

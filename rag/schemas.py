@@ -7,6 +7,9 @@ class RubricCriterion(BaseModel):
     id: str
     description: str
     required: bool = True
+    met: str = ""
+    partial: str = ""
+    accepted_variations: str = ""
 
 
 class Question(BaseModel):

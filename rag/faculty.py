@@ -15,7 +15,8 @@ from fastapi import HTTPException, Request
 
 from .config import ROOT_DIR, Settings
 from .engine import AssessmentEngine
-from .schemas import AssessmentDefinition, Question, RubricCriterion
+from .rubric import exam_question_criteria
+from .schemas import AssessmentDefinition, Question
 from .sessions import SessionStore
 from .database import database_path, connect, read_publication
 
@@ -95,17 +96,12 @@ def assessment_from_exam(exam: dict) -> AssessmentDefinition:
     questions: list[Question] = []
     for question_number, raw in enumerate(exam.get("questions", []), start=1):
         question_id = str(raw.get("id") or f"Q{question_number:03d}")
-        key_points = [str(point).strip() for point in raw.get("key_points", []) if str(point).strip()]
-        if not key_points:
-            key_points = ["The response directly and accurately addresses the question."]
+        rubric = exam_question_criteria(raw, question_id)
         objective_ids: list[str] = []
-        rubric: list[RubricCriterion] = []
-        for point_number, point in enumerate(key_points, start=1):
+        for point_number, criterion in enumerate(rubric, start=1):
             objective_id = f"{question_id}_O{point_number}"
-            criterion_id = f"{question_id}_R{point_number}"
-            objectives[objective_id] = point
+            objectives[objective_id] = criterion.description
             objective_ids.append(objective_id)
-            rubric.append(RubricCriterion(id=criterion_id, description=point, required=True))
         questions.append(
             Question(
                 id=question_id,
@@ -137,10 +133,12 @@ class FacultyAssessmentManager:
     def engine_for_exam(self, exam_id: str) -> AssessmentEngine:
         exam, _ = load_published_exam(exam_id)
         course_id = str(exam["course_id"])
+        limit = exam.get("max_follow_ups")
         course_settings = replace(
             self.settings,
             course_content_dir=FACULTY_COURSE_STORAGE / course_id / "materials",
             vector_db_path=FACULTY_INDEX_STORAGE / course_id / "qdrant",
+            max_follow_ups=self.settings.max_follow_ups if limit is None else limit,
         )
         engine = AssessmentEngine(
             course_settings,

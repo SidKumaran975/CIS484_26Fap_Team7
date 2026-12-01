@@ -187,7 +187,7 @@ class ProfessorMediaTests(unittest.TestCase):
 
         csv_response = faculty.post(
             "/api/exams/import",
-            data={"course_id": course["id"], "title": "CSV Quiz"},
+            data={"course_id": course["id"], "title": "CSV Quiz", "max_follow_ups": 2},
             files={
                 "file": (
                     "questions.csv",
@@ -198,6 +198,73 @@ class ProfessorMediaTests(unittest.TestCase):
         )
         self.assertEqual(csv_response.status_code, 200, csv_response.text)
         self.assertEqual(csv_response.json()["question_count"], 1)
+        imported_id = csv_response.json()["exam_id"]
+        self.assertEqual(faculty.get(f"/api/exams/{imported_id}/edit").json()["settings"]["max_follow_ups"], 2)
+
+    def test_rubric_preview_draft_and_publication(self):
+        faculty, other = self.client("prof_a"), self.client("prof_b")
+        exam_id = "exam_6767676767"
+        payload = self.seed_exam(faculty, exam_id)
+        path = f"/api/exams/{exam_id}"
+        self.assertEqual(faculty.put(path, json=payload).status_code, 200)
+        upload = {
+            "data": {"question_count": "1"},
+            "files": {"file": (
+                "rubric.csv",
+                b"Question Number,Criterion,Met,Partial,Accepted Variations\n"
+                b"1,Explain delivery,Reliable ordered delivery,Mentions reliability,In-order is accepted\n",
+                "text/csv",
+            )},
+        }
+        self.assertEqual(other.post(f"{path}/rubric/preview", **upload).status_code, 404)
+        response = faculty.post(f"{path}/rubric/preview", **upload)
+        self.assertEqual(response.status_code, 200, response.text)
+        rubric = response.json()["criteria_by_question"]["1"]
+        self.assertNotIn("rubric", faculty.get(f"{path}/edit").json()["questions"][0])
+        payload["questions"][0]["rubric"] = rubric
+        payload["max_follow_ups"] = 0
+        self.assertEqual(faculty.put(path, json=payload).status_code, 200)
+        edited = faculty.get(f"{path}/edit").json()
+        self.assertEqual(edited["questions"], payload["questions"])
+        self.assertEqual(edited["settings"]["max_follow_ups"], 0)
+        self.assertEqual(faculty.post(f"{path}/publish", json=payload).status_code, 200)
+        published = faculty.get(path).json()
+        self.assertEqual(published["questions"][0]["rubric"], rubric)
+        self.assertEqual(published["max_follow_ups"], 0)
+        student_question = self.client("student").get(path).json()["questions"][0]
+        self.assertNotIn("rubric", student_question)
+        self.assertNotIn("key_points", student_question)
+
+    def test_faculty_can_delete_owned_exams_and_courses(self):
+        owner, other, student = (self.client(name) for name in ("prof_a", "prof_b", "student"))
+        exam_id = "exam_5858585858"
+        payload = self.seed_exam(owner, exam_id)
+        course_id = payload["course_id"]
+        course_path = f"/api/courses/{course_id}"
+        exam_path = f"/api/exams/{exam_id}"
+        self.assertEqual(owner.post(f"{exam_path}/publish", json=payload).status_code, 200)
+        self.assertEqual(student.get(exam_path).status_code, 200)
+        self.assertEqual(student.delete(exam_path).status_code, 403)
+        self.assertEqual(other.delete(exam_path).status_code, 404)
+        self.assertEqual(owner.delete(exam_path).status_code, 200)
+        self.assertEqual(owner.get(f"{exam_path}/edit").status_code, 404)
+        self.assertEqual(student.get(exam_path).status_code, 404)
+        self.assertEqual(owner.get(f"{course_path}/exams").json(), [])
+        self.assertFalse((self.portal.EXAMS_DIR / f"{exam_id}.json").exists())
+        with self.portal.db() as db:
+            self.assertIsNotNone(db.execute("SELECT DeletedAt FROM EXAM WHERE ExamID=?", (exam_id,)).fetchone()[0])
+            db.execute("INSERT INTO exams (id,course_id,status) VALUES (?,?,?)",
+                       ("exam_5959595959", course_id, "draft"))
+        course_documents = self.portal.course_materials_dir(course_id)
+        course_documents.mkdir(parents=True)
+        (course_documents / "notes.txt").write_text("Course notes.")
+        self.assertEqual(other.delete(course_path).status_code, 404)
+        deleted = owner.delete(course_path)
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertEqual(deleted.json()["deleted_exams"], 1)
+        self.assertEqual(owner.get(f"{course_path}/exams").status_code, 404)
+        self.assertFalse(course_documents.exists())
+        self.assertFalse(self.portal.course_index_dir(course_id).parent.exists())
 
     def test_publish_snapshots_replacement_and_ownership(self):
         a, b = self.client("prof_a"), self.client("prof_b")
@@ -299,7 +366,7 @@ class ProfessorMediaTests(unittest.TestCase):
         def submit(session_id,transcript,recording):
             turn=store.record_turn_and_update(session_id,'q1','Explain TCP',transcript,{},[],
                                              'move_on',1,0,True,recording=recording)
-            return {'turn_id':turn,'question_id':'q1','completed':True}
+            return {'turn_id':turn,'question_id':'q1','completed':True,'evaluation':{'reason':'Private rubric'}}
         engine=SimpleNamespace(submit_response=submit,exam_id=eid,sessions=store,
             assessment=SimpleNamespace(course_id=payload['course_id']),examiner=None,close=lambda:None)
         directory=self.root/'answer-recordings'
@@ -322,6 +389,7 @@ class ProfessorMediaTests(unittest.TestCase):
                 'response_start':'2026-01-01T00:00:02Z','response_end':'2026-01-01T00:00:05Z'},
                                  files={'audio':('answer.webm',b'recorded speech','audio/webm')})
         self.assertEqual(response.status_code,200,response.text)
+        self.assertNotIn("evaluation", response.json())
         with self.portal.db() as c:
             row=c.execute('SELECT AudioFilePath,FileFormat FROM RESP_REC WHERE ResponseID=?',
                           (response.json()['turn_id'],)).fetchone()

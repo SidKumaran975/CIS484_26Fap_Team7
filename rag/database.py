@@ -10,7 +10,7 @@ import sqlite3
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def database_path() -> Path:
@@ -156,9 +156,9 @@ CREATE TRIGGER IF NOT EXISTS compat_exams_delete INSTEAD OF DELETE ON exams
 '''
 
 
-def _exam_triggers(c):
+def _exam_triggers(c, question_table="QUESTION_BANK"):
     for op in ('INSERT','UPDATE'):
-        c.executescript(f'''
+        c.execute(f'''
         CREATE TRIGGER IF NOT EXISTS compat_exams_{op} INSTEAD OF {op} ON exams BEGIN
           INSERT INTO EXAM(ExamID,CourseID,ExamTitle,ExamStatus,CreatedAt,PublishedAt,SettingsJSON,LegacyCourse,UserID,MediaVersion,TimeLimit,PromptInstructions)
           VALUES(NEW.id,NEW.course_id,NEW.title,NEW.status,NEW.created_at,NEW.published_at,NEW.settings,NEW.course,NEW.professor_id,NEW.media_version,
@@ -167,8 +167,8 @@ def _exam_triggers(c):
             ExamStatus=excluded.ExamStatus,CreatedAt=excluded.CreatedAt,PublishedAt=excluded.PublishedAt,
             SettingsJSON=excluded.SettingsJSON,LegacyCourse=excluded.LegacyCourse,UserID=excluded.UserID,
             MediaVersion=excluded.MediaVersion,TimeLimit=excluded.TimeLimit,PromptInstructions=excluded.PromptInstructions;
-          UPDATE QUESTION_BANK SET IsActive=0 WHERE ExamID=NEW.id;
-          INSERT INTO QUESTION_BANK(QuestionID,ExamID,ExternalQuestionID,QuestionText,QuestionSource,SequenceNumber,QuestionData,IsActive)
+          UPDATE {question_table} SET IsActive=0 WHERE ExamID=NEW.id;
+          INSERT INTO {question_table}(QuestionID,ExamID,ExternalQuestionID,QuestionText,QuestionSource,SequenceNumber,QuestionData,IsActive)
           SELECT NEW.id||':'||json_extract(value,'$.id'),NEW.id,json_extract(value,'$.id'),
             coalesce(json_extract(value,'$.question'),json_extract(value,'$.prompt'),''),
             CASE WHEN json_extract(value,'$.source_excerpt') LIKE 'Imported from%' THEN 'imported' ELSE 'generated' END,
@@ -253,6 +253,8 @@ def initialize_database(path: Path | None = None, *, target_version: int = SCHEM
         if target_version >= 6 and version is not None:
             from .erd_v6 import upgrade_v5
             upgrade_v5(path)
+        if target_version >= 7 and version is not None and version < 7:
+            _upgrade_exam_question_triggers(path)
     with connect(path) as c:
         legacy = c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('users','courses','assessment_sessions')").fetchall()
         if legacy:
@@ -281,6 +283,21 @@ def initialize_database(path: Path | None = None, *, target_version: int = SCHEM
     if target_version >= 6:
         from .erd_v6 import upgrade_v5
         upgrade_v5(path)
+    if target_version >= 7:
+        _upgrade_exam_question_triggers(path)
+
+
+def _upgrade_exam_question_triggers(path: Path) -> None:
+    with connect(path) as c:
+        c.execute("BEGIN IMMEDIATE")
+        if c.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] >= 7:
+            return
+        # The v4 table rename can rewrite excluded columns as references to the
+        # existing row, causing changes to saved question data to be discarded.
+        c.execute("DROP TRIGGER compat_exams_INSERT")
+        c.execute("DROP TRIGGER compat_exams_UPDATE")
+        _exam_triggers(c, question_table="QUEST_ESS")
+        c.execute("INSERT INTO schema_migrations(version) VALUES (7)")
 
 
 def _repair_missing_surnames(c) -> None:
