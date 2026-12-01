@@ -526,9 +526,6 @@ summary{cursor:pointer;color:var(--muted)}
         .table-row.sessions{grid-template-columns:1.3fr .7fr 1fr .8fr 1fr 1fr}
         .table-row .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}
         .table-row a.session-link{color:#c9a6e8;font-weight:800}
-        .sys-stats{margin-top:18px}
-        .sys-stats>summary{font-weight:800;font-size:15px;padding:4px 0}
-        .sys-stats[open]>summary{margin-bottom:14px}
         @media (max-width:760px){.table-row.sessions{grid-template-columns:1fr auto}}
       </style>
       <div class="topbar">
@@ -540,17 +537,6 @@ summary{cursor:pointer;color:var(--muted)}
         <div class="section-head"><div><h2 id="analyticsHeading">Your Courses</h2><p id="analyticsStatus">Loading…</p></div></div>
         <div id="analyticsTable" class="list-card"></div>
       </div>
-      <details class="card panel section sys-stats" id="systemStats">
-        <summary>System performance</summary>
-        <div class="grid cols-4">
-          <div class="card stat"><div class="kicker">Runs</div><div class="value" id="analyticsRuns">–</div></div>
-          <div class="card stat"><div class="kicker">Success Rate</div><div class="value" id="analyticsSuccess">–</div></div>
-          <div class="card stat"><div class="kicker">Average Latency</div><div class="value" id="analyticsLatency">–</div></div>
-          <div class="card stat"><div class="kicker">Estimated Energy</div><div class="value" id="analyticsEnergy">–</div></div>
-        </div>
-        <div class="section-head" style="margin-top:16px"><div><h2>Recent Runs</h2><p id="systemStatus">Open to load.</p></div></div>
-        <div id="systemTable" class="list-card"></div>
-      </details>
     </section>
   </main>
 </div>
@@ -677,8 +663,6 @@ const api = MOCK_MODE ? null : {
     return result;
   },
   transcripts: () => call("/api/transcripts?limit=50"),
-  analyticsSummary: () => call("/api/analytics/summary"),
-  analyticsRuns: () => call("/api/analytics/runs?limit=25"),
   analyticsCourses: () => call("/api/analytics/courses"),
   analyticsExams: cid => call(`/api/analytics/courses/${encodeURIComponent(cid)}/exams`),
   analyticsSessions: eid => call(`/api/analytics/exams/${encodeURIComponent(eid)}/sessions`),
@@ -769,8 +753,6 @@ const mockApi = (() => {
       exam_title: "Architecture Oral Exam", course: "CIS 484", completed: true, created_at: ago(1), turn_count: 1,
       messages: [{ speaker: "examiner", text: "Explain the main components of your system architecture.", timestamp: ago(1) },
         { speaker: "student", text: "The system separates the faculty portal, assessment service, model runtime, and persistent data layer.", timestamp: ago(1) }] }] }),
-    analyticsSummary: async () => ({ run_count: 8, success_rate: .875, average_duration_ms: 4200, energy_wh_est: .28 }),
-    analyticsRuns: async () => ({ runs: [{ started_at: now(), run_type: "course_index", success: true, duration_ms: 4200, input_tokens: 1200, output_tokens: 0, stages: [{ name: "course_extraction_and_embedding", duration_ms: 4100 }] }] }),
     analyticsCourses: async () => ({ courses: [{ course_id: "crs_demo", course_code: "CIS 484", course_name: "Capstone", term: "Fall 2026", exam_count: 1, session_count: 2 }] }),
     analyticsExams: async () => ({ course: { course_id: "crs_demo", course_code: "CIS 484", course_name: "Capstone", term: "Fall 2026" },
       exams: [{ exam_id: "exam_demo", exam_title: "Architecture Oral Exam", exam_status: "published", published_at: ago(3), session_count: 2, completed_count: 1 }] }),
@@ -1485,29 +1467,7 @@ $("analyticsCrumbs").addEventListener("click", e => {
   loadAnalytics();
 });
 
-/* System performance (moved here from the old Analytics page; loads when opened) */
-async function loadSystemStats() {
-  $("systemStatus").textContent = "Loading…";
-  try {
-    const [summary, recent] = await Promise.all([API.analyticsSummary(), API.analyticsRuns()]);
-    $("analyticsRuns").textContent = Number(summary.run_count || 0).toLocaleString();
-    $("analyticsSuccess").textContent = `${(Number(summary.success_rate || 0) * 100).toFixed(1)}%`;
-    $("analyticsLatency").textContent = `${(Number(summary.average_duration_ms || 0) / 1000).toFixed(2)} s`;
-    $("analyticsEnergy").textContent = `${Number(summary.energy_wh_est || 0).toFixed(4)} Wh`;
-    $("systemTable").innerHTML = recent.runs.length
-      ? `<div class="table-row head"><span>Operation</span><span>Result</span><span>Latency</span><span>Tokens</span></div>` + recent.runs.map(r => `
-        <div class="table-row">
-          <div><strong>${esc(String(r.run_type).replaceAll("_", " "))}</strong><div class="sub">${esc(new Date(r.started_at).toLocaleString())}</div></div>
-          <div>${r.success ? `<span class="badge green">Success</span>` : `<span class="badge red">Failed</span>`}</div>
-          <div>${(Number(r.duration_ms || 0) / 1000).toFixed(2)} s</div>
-          <div>${Number(r.input_tokens || 0).toLocaleString()} / ${Number(r.output_tokens || 0).toLocaleString()}</div>
-        </div>`).join("")
-      : `<div class="empty"><strong>No runs yet</strong><p>Indexing, generation, and student assessment runs will appear here.</p></div>`;
-    $("systemStatus").textContent = `Showing ${recent.runs.length} recent runs.`;
-  } catch (e) { $("systemStatus").textContent = `Could not load: ${e.message}`; }
-}
-$("systemStats").addEventListener("toggle", () => { if ($("systemStats").open) loadSystemStats(); });
-$("refreshAnalyticsBtn").onclick = () => { loadAnalytics(); if ($("systemStats").open) loadSystemStats(); };
+$("refreshAnalyticsBtn").onclick = loadAnalytics;
 
 /* ============ USER + MODEL STATUS ============ */
 $("logoutBtn").onclick = async () => {
