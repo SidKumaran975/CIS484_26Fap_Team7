@@ -382,31 +382,3 @@ def parse_question_file(data: bytes, filename: str, limit: int = 20) -> list[dic
     if extension == ".csv":
         return parse_question_csv(data, filename, limit)
     raise ValueError("Premade questions must be uploaded as DOCX, XLSX, or CSV.")
-
-
-def question_rubric_docx_template() -> bytes:
-    """Downloadable Word template with two editable, importable example rows."""
-    from docx.shared import Inches, Pt
-    document = Document()
-    section = document.sections[0]
-    section.top_margin = section.bottom_margin = Inches(0.8)
-    section.left_margin = section.right_margin = Inches(0.8)
-    document.styles["Normal"].font.size = Pt(11)
-    document.add_heading("Oral examination question rubric", 0)
-    document.add_paragraph("Replace the example rows with your own questions. Keep the four column headings. Use one row per question and enter all three rating descriptions (1–500 characters each). Add or remove rows as needed; maximum 20 questions. Numbering and question marks are optional in tables.")
-    table = document.add_table(rows=1, cols=4)
-    table.style = "Light Shading Accent 1"
-    for cell, title in zip(table.rows[0].cells, ("Question", "Met", "Partially Met", "Not Met")):
-        cell.text = title
-        for run in cell.paragraphs[0].runs:
-            run.bold = True
-    for row in (
-        ("Explain the purpose of an ERP system.", "Explains integration across departments and a shared database.", "Identifies integration or shared data but does not explain both.", "Gives an incorrect or irrelevant explanation."),
-        ("Describe database normalization.", "Explains reducing redundancy and preventing data anomalies.", "Identifies one purpose without explaining the other.", "Does not identify a relevant purpose."),
-    ):
-        for cell, value in zip(table.add_row().cells, row):
-            cell.text = value
-    document.add_paragraph("Upload this DOCX under Import Premade Questions, or attach its rubrics to matching questions in the Review Questions section.")
-    output = io.BytesIO()
-    document.save(output)
-    return output.getvalue()

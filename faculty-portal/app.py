@@ -41,7 +41,7 @@ from typing import Optional
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 import auth
@@ -60,7 +60,7 @@ from rag.rubric import ExamCriterion, parse_rubric_csv
 from rag.media import MediaGenerator
 from rag.index import CourseIndex
 from rag.profiles import profile_paths, save_profile
-from rag.question_import import match_question_rubrics, parse_question_file, question_rubric_docx_template
+from rag.question_import import match_question_rubrics, parse_question_file
 from rag.sessions import SessionStore
 from rag.database import database_path, initialize_database, connect, update_existing_questions, save_avatar, save_publication, read_publication
 
@@ -857,9 +857,7 @@ def question_rubric_template():
 
 @app.get("/api/templates/question-rubric.docx", dependencies=[Depends(require_faculty)])
 def question_rubric_word_template():
-    return Response(content=question_rubric_docx_template(),
-                    media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    headers={"Content-Disposition": 'attachment; filename="question-rubric.docx"'})
+    return FileResponse(BASE_DIR / "question-rubric.docx", filename="question-rubric.docx")
 
 
 @app.post("/api/exams/{exam_id}/question-rubrics/preview")

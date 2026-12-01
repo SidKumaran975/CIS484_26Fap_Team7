@@ -1,5 +1,6 @@
 import io
 import unittest
+from pathlib import Path
 
 from docx import Document
 from openpyxl import Workbook
@@ -73,8 +74,8 @@ class QuestionImportTests(unittest.TestCase):
         self.assertEqual(q["question"], "Explain atomicity.")
 
     def test_word_template_round_trip(self):
-        from rag.question_import import question_rubric_docx_template
-        rows = parse_question_docx(question_rubric_docx_template(), "question-rubric.docx")
+        template = Path(__file__).resolve().parents[1] / "faculty-portal" / "question-rubric.docx"
+        rows = parse_question_docx(template.read_bytes(), template.name)
         self.assertEqual(len(rows), 2)
         self.assertEqual(set(rows[0]["attainment_rubric"]), {"met", "partial", "not_met"})
         self.assertEqual(len(match_question_rubrics(rows, {"q1": rows[0]["question"], "q2": rows[1]["question"]})), 2)
