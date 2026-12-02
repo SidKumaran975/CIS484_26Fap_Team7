@@ -401,6 +401,7 @@ summary{cursor:pointer;color:var(--muted)}
       <div class="tabs" role="tablist">
         <button class="tab active" data-tab="documents" role="tab">Documents</button>
         <button class="tab" data-tab="exams" role="tab">Exams</button>
+        <button class="tab" data-tab="students" role="tab">Students</button>
       </div>
 
       <div id="tab-documents">
@@ -420,6 +421,21 @@ summary{cursor:pointer;color:var(--muted)}
 
       <div id="tab-exams" class="hidden">
         <div id="courseExams" class="grid cols-2"></div>
+      </div>
+
+      <div id="tab-students" class="hidden">
+        <div class="card panel">
+          <div class="section-head"><div><h2>Student Accounts</h2><p>Create missing student logins and enroll the listed students in this course. Existing accounts and passwords are kept unchanged.</p></div></div>
+          <p><a href="/api/templates/student-account-roster.csv" download>Download account creation test roster</a></p>
+          <label class="btn secondary" for="studentAccountFile">Upload account roster CSV</label>
+          <input id="studentAccountFile" type="file" accept=".csv,text/csv" hidden>
+          <p class="sub" id="studentRosterStatus" role="status" aria-live="polite">Required columns: username, name, password.</p>
+          <div class="section">
+            <h3>Exam Access</h3>
+            <p class="sub">Open the Exams tab and upload the username-only roster on the exam students should access.</p>
+            <a href="/api/templates/exam-assignment-roster.csv" download>Download matching exam assignment test roster</a>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -648,12 +664,14 @@ const api = MOCK_MODE ? null : {
   createCourse: b => call("/api/courses", json("POST", b)),
   updateCourse: (id, b) => call(`/api/courses/${id}`, json("PUT", b)),
   deleteCourse: id => call(`/api/courses/${id}`, { method: "DELETE" }),
+  uploadStudentAccounts: (cid, file) => { const fd = new FormData(); fd.append("file", file); return call(`/api/courses/${cid}/student-accounts`, { method: "POST", body: fd }); },
   materials: cid => call(`/api/courses/${cid}/materials`),
   upload: (cid, file) => { const fd = new FormData(); fd.append("file", file); fd.append("relative_path", file.webkitRelativePath || file.name); return call(`/api/courses/${cid}/materials`, { method: "POST", body: fd }); },
   deleteMaterial: (cid, mid) => call(`/api/courses/${cid}/materials/${mid}`, { method: "DELETE" }),
   indexStatus: cid => call(`/api/courses/${cid}/index`),
   indexCourse: cid => call(`/api/courses/${cid}/index`, { method: "POST" }),
   exams: cid => call(`/api/courses/${cid}/exams`),
+  assignExam: (eid, file) => { const fd = new FormData(); fd.append("file", file); return call(`/api/exams/${eid}/assignments/csv`, { method: "POST", body: fd }); },
   openExam: eid => call(`/api/exams/${eid}/edit`),
   generate: p => call("/api/exams/generate", json("POST", p)),
   importQuestions: (p, file) => { const fd = new FormData(); fd.append("course_id", p.course_id); fd.append("title", p.title); fd.append("seconds_per_question", p.seconds_per_question); fd.append("max_follow_ups", p.max_follow_ups); fd.append("file", file); return call("/api/exams/import", { method: "POST", body: fd }); },
@@ -732,6 +750,7 @@ const mockApi = (() => {
     updateCourse: async (id, b) => { await sleep(200); Object.assign(course(id), { code: b.code.toUpperCase(), name: b.name, term: b.term }); return course(id); },
     deleteCourse: async id => { await sleep(250); db.courses = db.courses.filter(c => c.id !== id);
       db.materials = db.materials.filter(m => m.course_id !== id); db.exams = db.exams.filter(e => e.course_id !== id); return { ok: true }; },
+    uploadStudentAccounts: async () => { throw new Error("Roster upload is available when connected to the faculty server."); },
     materials: async cid => { await sleep(120); return db.materials.filter(m => m.course_id === cid); },
     upload: async (cid, file) => { await sleep(700 + Math.random() * 900); course(cid);
       const m = { material_id: "mat_" + hex(), course_id: cid, filename: file.name, size: file.size, chunks: Math.max(1, Math.ceil(file.size / 6000)), uploaded_at: now() };
@@ -741,8 +760,9 @@ const mockApi = (() => {
     indexCourse: async cid => { await sleep(800); return { ready: true, document_count: db.materials.filter(m => m.course_id === cid).length, chunk_count: 29, indexed_at: now() }; },
     exams: async cid => { await sleep(120); return db.exams.filter(e => e.course_id === cid)
       .map(e => ({ exam_id: e.exam_id, title: e.title || "Untitled exam", status: e.status, created_at: e.created_at, published_at: e.published_at,
-        question_count: e.questions.length, seconds_per_question: e.settings.seconds_per_question }))
+        question_count: e.questions.length, seconds_per_question: e.settings.seconds_per_question, assigned_students: 0 }))
       .sort((a, b) => b.created_at.localeCompare(a.created_at)); },
+    assignExam: async () => { throw new Error("Exam roster upload is available when connected to the faculty server."); },
     openExam: async eid => { await sleep(150); const e = db.exams.find(e => e.exam_id === eid); if (!e) throw new Error("Exam not found.");
       return JSON.parse(JSON.stringify({ exam_id: e.exam_id, course_id: e.course_id, status: e.status, settings: e.settings, questions: e.questions })); },
     generate: async p => { const docs = docsFor(p.course_id, p.material_ids); await sleep(1800);
@@ -960,6 +980,7 @@ function courseTab(tab) {
   document.querySelectorAll("[data-tab]").forEach(t => t.classList.toggle("active", t.dataset.tab === tab));
   $("tab-documents").classList.toggle("hidden", tab !== "documents");
   $("tab-exams").classList.toggle("hidden", tab !== "exams");
+  $("tab-students").classList.toggle("hidden", tab !== "students");
 }
 document.querySelectorAll("[data-tab]").forEach(t => t.onclick = () => courseTab(t.dataset.tab));
 
@@ -1065,12 +1086,21 @@ async function renderCourseExams() {
     <div class="card course-card">
       <div class="course-code">${e.status === "published" ? "Published " + fmtDate(e.published_at) : "Draft • " + fmtDate(e.created_at)}</div>
       <h3>${esc(e.title)}</h3>
-      <div class="course-meta"><span>${plural(e.question_count, "question")}</span><span>•</span><span>${Math.round(e.seconds_per_question / 60)} min per question</span></div>
+      <div class="course-meta"><span>${plural(e.question_count, "question")}</span><span>•</span><span>${Math.round(e.seconds_per_question / 60)} min per question</span><span>•</span><span>${e.assigned_students ? plural(e.assigned_students, "assigned student") : "No students assigned"}</span></div>
       <div class="course-footer">${e.status === "published" ? `<span class="badge green">Published</span>` : `<span class="badge purple">Draft</span>`}
+        <label class="btn secondary small">Add access roster<input type="file" accept=".csv,text/csv" data-assignment-input="${esc(e.exam_id)}" hidden></label>
         <button class="btn secondary small" data-action="exam-access" data-id="${esc(e.exam_id)}">Student Access</button><button class="btn secondary small" data-action="open-exam" data-id="${esc(e.exam_id)}">Open Exam →</button><button class="btn danger small" data-delete-exam="${esc(e.exam_id)}">Delete Exam</button></div>
     </div>`).join("")
     : `<div class="card empty" style="grid-column:1/-1"><strong>No exams for this course yet</strong><p>Generate questions from this course's documents.</p><button class="btn" data-action="new-exam-for-course">+ New Exam</button></div>`;
   $("courseExams").querySelectorAll("[data-delete-exam]").forEach(btn=>btn.onclick=async()=>{if(!await confirmAction("Delete exam?","Removes student access; retains stored records.","Delete Exam"))return;try{await call(`/api/exams/${encodeURIComponent(btn.dataset.deleteExam)}`,{method:"DELETE"});await loadCourses();await renderCourseExams();}catch(err){toast(err.message)}});
+  $("courseExams").querySelectorAll("[data-assignment-input]").forEach(input => input.onchange = async () => {
+    const file = input.files[0]; input.value = ""; if (!file) return;
+    try {
+      const result = await API.assignExam(input.dataset.assignmentInput, file);
+      toast(`${plural(result.added, "student")} added; ${result.assigned_students} now have access.`);
+      await renderCourseExams();
+    } catch (err) { toast(err.message); }
+  });
 }
 
 /* ============ EXAM ACCESS ============ */
@@ -1123,6 +1153,17 @@ $("examAccessForm").onsubmit=async event=>{
     if(accessExamId===id){renderExamAccess(result.students);$("examAccessNames").value="";$("examAccessStatus").textContent="Student access updated."}
   }catch(e){$("examAccessStatus").textContent=e.message}
   finally{if(accessExamId===id)$("assignStudentsBtn").disabled=false}
+};
+
+$("studentAccountFile").onchange = async () => {
+  const input = $("studentAccountFile"), file = input.files[0]; input.value = "";
+  if (!file || !state.courseId) return;
+  const status = $("studentRosterStatus"); status.textContent = "Uploading roster…";
+  try {
+    const result = await API.uploadStudentAccounts(state.courseId, file);
+    status.textContent = `${result.created} accounts created; ${result.preserved} existing accounts preserved; ${result.enrolled} students enrolled.`;
+    toast("Student account roster processed");
+  } catch (err) { status.textContent = err.message; }
 };
 
 /* ============ EXAM BUILDER ============ */

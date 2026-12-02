@@ -298,6 +298,42 @@ class ProfessorMediaTests(unittest.TestCase):
         self.assertEqual(student.get("/api/profile/media/voice").status_code, 403)
         self.assertEqual(a.get("/api/profile/media/voice").content, voice())
 
+    def test_faculty_roster_upload_preserves_accounts_and_assigns_exam_access(self):
+        faculty = self.client("prof_a")
+        course = faculty.post("/api/courses", json={"code": "ROSTER", "name": "Roster Test"}).json()
+        account_csv = (
+            "username,name,password\n"
+            "student,Changed Name,changed-password\n"
+            "roster.new,New Student,roster-password\n"
+        )
+        response = faculty.post(
+            f"/api/courses/{course['id']}/student-accounts",
+            files={"file": ("accounts.csv", account_csv, "text/csv")},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["created"], 1)
+        self.assertEqual(response.json()["preserved"], 1)
+        # The supplied replacement password must not overwrite an existing account.
+        self.assertEqual(
+            TestClient(self.portal.app).post(
+                "/api/login", json={"username": "student", "password": "test-password-123"}
+            ).status_code,
+            200,
+        )
+
+        exam_id = "exam_8888888888"
+        with self.portal.db() as connection:
+            connection.execute(
+                "INSERT INTO exams(id,course_id,status) VALUES (?,?,'draft')", (exam_id, course["id"])
+            )
+        assignment_csv = "username\nstudent\nroster.new\n"
+        response = faculty.post(
+            f"/api/exams/{exam_id}/assignments/csv",
+            files={"file": ("assignments.csv", assignment_csv, "text/csv")},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["assigned_students"], 2)
+
     def test_overlapping_index_requests_leave_event_loop_responsive(self):
         lock = threading.Lock()
         loop_thread = threading.get_ident()

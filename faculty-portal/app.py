@@ -62,6 +62,7 @@ from rag.media import MediaGenerator
 from rag.index import CourseIndex
 from rag.profiles import profile_paths, save_profile
 from rag.question_import import match_question_rubrics, parse_question_file
+from rag.rosters import parse_account_roster, parse_assignment_roster
 from rag.sessions import SessionStore
 from rag.exam_access import initialize_assignments, can_start_exam, assigned_students, assign_students, remove_assignment
 from rag.verification import initialize_verification, owned_session, verification_summary, review_verification
@@ -715,6 +716,75 @@ def delete_course(course_id: str, user: dict = Depends(require_faculty)):
     return {"ok": True, "deleted_exams": len(exam_ids)}
 
 
+@app.get("/api/templates/student-account-roster.csv", dependencies=[Depends(require_faculty)])
+def student_account_roster_template():
+    return FileResponse(
+        BASE_DIR / "test-rosters" / "student-account-roster.csv",
+        media_type="text/csv",
+        filename="student-account-roster.csv",
+    )
+
+
+@app.get("/api/templates/exam-assignment-roster.csv", dependencies=[Depends(require_faculty)])
+def exam_assignment_roster_template():
+    return FileResponse(
+        BASE_DIR / "test-rosters" / "exam-assignment-roster.csv",
+        media_type="text/csv",
+        filename="exam-assignment-roster.csv",
+    )
+
+
+@app.post("/api/courses/{course_id}/student-accounts")
+async def upload_student_accounts(
+    course_id: str,
+    file: UploadFile = File(...),
+    user: dict = Depends(require_faculty),
+):
+    """Create missing student accounts and enroll every listed student in the course."""
+    get_course(course_id, user)
+    if Path(file.filename or "").suffix.lower() != ".csv":
+        raise HTTPException(400, "Student account roster must be a CSV file.")
+    try:
+        rows = parse_account_roster(await file.read())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+    for row in rows:
+        username = auth.normalize(row["username"])
+        if not username.replace(".", "").replace("_", "").replace("-", "").isalnum():
+            raise HTTPException(400, f"Invalid username: {row['username']}")
+        if len(row["password"]) < auth.MIN_PASSWORD:
+            raise HTTPException(400, f"Password for {username} must be at least {auth.MIN_PASSWORD} characters.")
+
+    usernames = [auth.normalize(row["username"]) for row in rows]
+    placeholders = ",".join("?" for _ in usernames)
+    with db() as connection:
+        existing = {row["UserName"]: dict(row) for row in connection.execute(
+            f'SELECT UserID,UserName,Role FROM "USER" WHERE UserName IN ({placeholders})', usernames
+        )}
+    wrong_roles = sorted(name for name, account in existing.items() if account["Role"] != "student")
+    if wrong_roles:
+        raise HTTPException(409, "Faculty usernames cannot be enrolled as students: " + ", ".join(wrong_roles))
+
+    created = 0
+    for row in rows:
+        username = auth.normalize(row["username"])
+        if username not in existing:
+            auth.create_user(username, row["name"], "student", row["password"])
+            created += 1
+
+    with db() as connection:
+        student_rows = connection.execute(
+            f'SELECT UserID,UserName FROM "USER" WHERE UserName IN ({placeholders})', usernames
+        ).fetchall()
+        for student in student_rows:
+            connection.execute(
+                "INSERT OR IGNORE INTO USER_COURSE(UserID,CourseID) VALUES(?,?)",
+                (student["UserID"], course_id),
+            )
+    return {"listed": len(rows), "created": created, "preserved": len(rows) - created, "enrolled": len(rows)}
+
+
 # ================= COURSE DOCUMENTS =================
 @app.get("/api/courses/{course_id}/materials")
 def list_materials(course_id: str, user: dict = Depends(require_faculty)):
@@ -884,7 +954,9 @@ def delete_exam_assignment(exam_id: str, student_id: int, user: dict = Depends(r
 def list_course_exams(course_id: str, user: dict = Depends(require_faculty)):
     get_course(course_id, user)
     with db() as c:
-        rows = c.execute("""SELECT id AS exam_id, title, status, created_at, published_at, settings, questions
+        initialize_assignments(c)
+        rows = c.execute("""SELECT id AS exam_id, title, status, created_at, published_at, settings, questions,
+                            (SELECT COUNT(*) FROM EXAM_ASSIGNMENT a WHERE a.ExamID=exams.id) AS assigned_students
                             FROM exams WHERE course_id=? ORDER BY created_at DESC""", (course_id,)).fetchall()
     out = []
     for r in rows:
@@ -892,8 +964,38 @@ def list_course_exams(course_id: str, user: dict = Depends(require_faculty)):
         out.append({"exam_id": r["exam_id"], "title": r["title"] or "Untitled exam", "status": r["status"],
                     "created_at": r["created_at"], "published_at": r["published_at"],
                     "question_count": len(json.loads(r["questions"] or "[]")),
-                    "seconds_per_question": settings.get("seconds_per_question", 180)})
+                    "seconds_per_question": settings.get("seconds_per_question", 180),
+                    "assigned_students": r["assigned_students"]})
     return out
+
+
+@app.post("/api/exams/{exam_id}/assignments/csv")
+async def upload_exam_assignments(
+    exam_id: str,
+    file: UploadFile = File(...),
+    user: dict = Depends(require_faculty),
+):
+    """Add existing student accounts to an exam without removing prior assignments."""
+    if Path(file.filename or "").suffix.lower() != ".csv":
+        raise HTTPException(400, "Exam assignment roster must be a CSV file.")
+    try:
+        usernames = parse_assignment_roster(await file.read())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    try:
+        with db() as connection:
+            before = len(assigned_students(connection, exam_id, user["id"]))
+            students = assign_students(connection, exam_id, user["id"], usernames)
+    except PermissionError:
+        raise HTTPException(404, "Exam not found.") from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {
+        "listed": len(usernames),
+        "added": len(students) - before,
+        "assigned_students": len(students),
+        "students": students,
+    }
 
 
 @app.get("/api/exams/{exam_id}/edit")
