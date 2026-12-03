@@ -131,6 +131,14 @@ label{display:block;font-size:15px;color:#e6dfee;margin-bottom:7px;font-weight:7
 .course-card h3{margin:6px 0 8px;font-size:20px}
 .course-meta{display:flex;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:14px;margin-bottom:17px}
 .course-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:auto}
+.exam-card-footer{display:grid;grid-template-columns:1fr;align-items:stretch;gap:12px;padding-top:14px;border-top:1px solid var(--line)}
+.exam-card-status{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.exam-card-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.exam-card-actions .btn{width:100%;min-width:0;text-align:center;margin:0}
+.exam-card-actions label.btn{display:flex;align-items:center;justify-content:center}
+.exam-edit-btn{background:linear-gradient(135deg,var(--purple-bright),var(--purple-deep))!important;border-color:transparent!important}
+.exam-edit-btn:hover{background:var(--btn-hover)!important;border-color:var(--gold)!important}
+@media(max-width:520px){.exam-card-actions{grid-template-columns:1fr}}
 .badge{display:inline-flex;align-items:center;gap:6px;padding:6px 9px;border-radius:999px;font-size:13px;font-weight:800;
   border:1px solid var(--line);background:#17121e;color:#cfc4d9;white-space:nowrap}
 .badge.green{border-color:#245c45;background:#11281e;color:#75d6a7}
@@ -1087,9 +1095,15 @@ async function renderCourseExams() {
       <div class="course-code">${e.status === "published" ? "Published " + fmtDate(e.published_at) : "Draft • " + fmtDate(e.created_at)}</div>
       <h3>${esc(e.title)}</h3>
       <div class="course-meta"><span>${plural(e.question_count, "question")}</span><span>•</span><span>${Math.round(e.seconds_per_question / 60)} min per question</span><span>•</span><span>${e.assigned_students ? plural(e.assigned_students, "assigned student") : "No students assigned"}</span></div>
-      <div class="course-footer">${e.status === "published" ? `<span class="badge green">Published</span>` : `<span class="badge purple">Draft</span>`}
-        <label class="btn secondary small">Add students from Excel<input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-assignment-input="${esc(e.exam_id)}" hidden></label>
-        <button class="btn secondary small" data-action="exam-access" data-id="${esc(e.exam_id)}">Student Access</button><button class="btn secondary small" data-action="open-exam" data-id="${esc(e.exam_id)}">Open Exam →</button><button class="btn danger small" data-delete-exam="${esc(e.exam_id)}">Delete Exam</button></div>
+      <div class="course-footer exam-card-footer">
+        <div class="exam-card-status">${e.status === "published" ? `<span class="badge green">Published</span>` : `<span class="badge purple">Draft</span>`}</div>
+        <div class="exam-card-actions">
+          <button class="btn small exam-edit-btn" data-action="open-exam" data-id="${esc(e.exam_id)}">Edit Exam</button>
+          <button class="btn secondary small" data-action="exam-access" data-id="${esc(e.exam_id)}">Student Access</button>
+          <label class="btn secondary small">Add students from Excel<input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-assignment-input="${esc(e.exam_id)}" hidden></label>
+          <button class="btn danger small" data-delete-exam="${esc(e.exam_id)}">Delete Exam</button>
+        </div>
+      </div>
     </div>`).join("")
     : `<div class="card empty" style="grid-column:1/-1"><strong>No exams for this course yet</strong><p>Generate questions from this course's documents.</p><button class="btn" data-action="new-exam-for-course">+ New Exam</button></div>`;
   $("courseExams").querySelectorAll("[data-delete-exam]").forEach(btn=>btn.onclick=async()=>{if(!await confirmAction("Delete exam?","Removes student access; retains stored records.","Delete Exam"))return;try{await call(`/api/exams/${encodeURIComponent(btn.dataset.deleteExam)}`,{method:"DELETE"});await loadCourses();await renderCourseExams();}catch(err){toast(err.message)}});
