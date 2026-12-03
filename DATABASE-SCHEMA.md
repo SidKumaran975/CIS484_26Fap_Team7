@@ -11,6 +11,44 @@ The current database remains `runtime/assessment.sqlite3`; backups are under
 `runtime/database-backups/` and the latest verification report is
 `runtime/recording-erd-upgrade-report.json`.
 
+## Sprint 4 data dictionary
+
+### EXAM_ASSIGNMENT
+
+Associative table linking exams to student accounts. Each row records one student's assignment to one exam, who assigned it, and when. The composite primary key is `(ExamID, StudentID)`.
+
+- **ExamID (PK, FK):** Exam assigned to the student.
+- **StudentID (PK, FK):** Student account assigned to the exam. References `USER.UserID`.
+- **AssignedBy (FK):** User account that assigned the exam. Set to NULL if that account is deleted.
+- **AssignedAt:** Date and time the exam was assigned.
+
+### SESSION_VERIFICATION
+
+Stores the student's identity verification photos and the instructor's review. Each exam session can have one verification record.
+
+- **SessionID (PK, FK):** Exam session associated with the verification record.
+- **IDPhoto:** Photo of the student's ID.
+- **FacePhoto:** Separately captured photo of the student's face.
+- **IDHash:** SHA-256 hash of the ID photo.
+- **FaceHash:** SHA-256 hash of the face photo.
+- **CapturedAt:** Date and time the photos were saved.
+- **Status:** Review status. Defaults to `pending` and can change to `approved` or `rejected`.
+- **ReviewedBy (FK):** Instructor account that reviewed the photos.
+- **ReviewedAt:** Date and time the instructor reviewed the photos.
+- **ReviewNote:** Note entered by the reviewing instructor.
+
+### EXAM_ATTAINMENT_METRIC
+
+Stores the criteria and performance descriptions for each revision of an exam's attainment rubric. Each row represents one criterion, identified by `(ExamID, Revision, Position)`.
+
+- **ExamID (PK, FK):** Exam using the rubric.
+- **Revision (PK):** Version number of the rubric for the exam.
+- **Position (PK):** Criterion's position within the rubric revision.
+- **Metric:** Criterion being assessed.
+- **Met:** Description of performance that meets the criterion.
+- **PartiallyMet:** Description of performance that partially meets the criterion.
+- **NotMet:** Description of performance that falls short of the criterion.
+
 The sections below are retained as historical documentation of version 2.
 
 ---
