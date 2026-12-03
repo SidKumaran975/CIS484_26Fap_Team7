@@ -49,8 +49,8 @@ svg{flex:0 0 auto}
 .btn{border:2px solid transparent;color:#fff;background:var(--purple-bright);padding:13px 24px;border-radius:var(--r-sm);
   font-weight:750;font-size:16px;transition:background .18s,border-color .18s,color .18s,transform .18s;box-shadow:0 8px 22px rgba(69,0,132,.3)}
 .btn:hover{background:var(--btn-hover);border-color:var(--gold);transform:translateY(-1px)}
-.btn.ghost{background:transparent;border-color:var(--stroke);box-shadow:none;color:var(--text);padding:12px 18px}
-.btn.ghost:hover{border-color:var(--gold);color:var(--gold);background:color-mix(in srgb, var(--gold) 8%, transparent)}
+.btn.ghost{background:#3d2b5b;border-color:transparent;box-shadow:none;color:#fff;padding:12px 18px}
+.btn.ghost:hover{border-color:var(--gold);background:#4c3672}
 .input{width:100%;background:#120f18;color:var(--text);border:1.5px solid var(--stroke);border-radius:var(--r-sm);padding:13px 14px;
   font-size:16px;outline:none;transition:border-color .18s,box-shadow .18s}
 .input::placeholder{color:var(--muted);opacity:.8}
@@ -77,9 +77,8 @@ label{display:block;font-size:16px;color:var(--text);margin-bottom:8px;font-weig
 
 /* ---------- process graphic (fills the landing space, critique 4) ---------- */
 .process{margin-top:34px;display:grid;grid-template-columns:repeat(4,1fr);gap:14px;list-style:none;padding:0;max-width:760px}
-.process li{position:relative;padding:16px 14px 16px;border-radius:var(--r-md);border:1.5px solid var(--stroke);
-  background:color-mix(in srgb, var(--panel-2) 85%, transparent)}
-.process li:not(:last-child):after{content:"";position:absolute;top:34px;right:-15px;width:16px;height:2px;background:var(--gold)}
+.process li{position:relative;padding:4px 14px 4px 0;border:0;background:none}  /* information, not a button: no box */
+.process li:not(:last-child):after{content:"";position:absolute;top:20px;left:52px;right:8px;height:2px;background:color-mix(in srgb, var(--gold) 55%, transparent)}
 .process .who{display:inline-block;font-size:16px;font-weight:800;color:var(--gold);margin-bottom:6px}
 .process .step-icon{width:40px;height:40px;border-radius:var(--r-sm);display:grid;place-items:center;margin-bottom:10px;
   background:color-mix(in srgb, var(--purple-bright) 22%, transparent);color:var(--text)}
@@ -92,13 +91,14 @@ label{display:block;font-size:16px;color:var(--text);margin-bottom:8px;font-weig
 .role-options{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:22px;
   transition:grid-template-columns .35s ease,gap .35s ease}
 .role-card{display:flex;flex-direction:column;align-items:flex-start;gap:12px;min-width:0;overflow:hidden;
-  padding:22px;border-radius:var(--r-md);border:1.5px solid var(--stroke);background:var(--panel);color:var(--text);text-align:left;
+  padding:22px;border-radius:var(--r-md);border:2px solid transparent;background:var(--purple-bright);color:#fff;text-align:left;cursor:pointer;
+  box-shadow:0 10px 24px rgba(0,0,0,.35);
   max-height:260px;transition:background .18s,border-color .18s,transform .18s,opacity .25s,padding .35s,max-height .35s}
-.role-card:hover{background:color-mix(in srgb, var(--purple-bright) 22%, var(--panel));border-color:var(--gold);transform:translateY(-2px)}
+.role-card:hover{background:var(--btn-hover);border-color:var(--gold);transform:translateY(-2px)}
 .role-icon{width:60px;height:60px;border-radius:var(--r-md);display:grid;place-items:center;color:var(--gold);
-  background:color-mix(in srgb, var(--purple-bright) 24%, transparent);transition:width .35s,height .35s}
+  background:rgba(0,0,0,.22);transition:width .35s,height .35s}
 .role-name{font-size:22px;font-weight:800}
-.role-cta{font-size:16px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.role-cta{font-size:16px;font-weight:800;color:#fff;display:flex;align-items:center;gap:6px}
 .role-card:hover .role-cta{color:var(--gold)}
 /* After a role is picked the chosen card stretches across and the other one folds away. */
 .role-options.chosen{gap:0}
@@ -107,7 +107,7 @@ label{display:block;font-size:16px;color:var(--text);margin-bottom:8px;font-weig
 .role-options.chosen .role-card:not(.selected){opacity:0;padding:0;border-width:0;max-height:0;pointer-events:none}
 .role-options.chosen .role-card.selected{max-height:80px}
 .role-options.chosen .role-card.selected{flex-direction:row;align-items:center;padding:14px 18px;
-  background:color-mix(in srgb, var(--purple-bright) 18%, var(--panel));border-color:var(--gold);transform:none;cursor:default}
+  background:color-mix(in srgb, var(--purple-bright) 18%, var(--panel));border-color:var(--stroke);box-shadow:none;color:var(--text);transform:none;cursor:default}
 .role-options.chosen .role-card.selected .role-icon{width:46px;height:46px}
 .role-options.chosen .role-card.selected .role-cta{display:none}
 /* The login form grows open underneath instead of popping in. */
