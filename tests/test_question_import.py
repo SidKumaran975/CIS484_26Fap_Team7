@@ -1,10 +1,12 @@
 import io
 import unittest
+from pathlib import Path
 
 from docx import Document
 from openpyxl import Workbook
 
 from rag.question_import import (
+    match_question_rubrics,
     parse_question_csv,
     parse_question_docx,
     parse_question_file,
@@ -63,6 +65,27 @@ class QuestionImportTests(unittest.TestCase):
         self.assertEqual(questions[0]["key_points"], ["all-or-nothing", "rollback on failure"])
         self.assertEqual(questions[1]["follow_up"], "What does the certificate prove?")
 
+    def test_word_paragraph_ratings(self):
+        data = document_bytes(lambda doc: [doc.add_paragraph(s) for s in (
+            "1. Explain atomicity.", "Met: All operations commit or none do.",
+            "Partially Met: Mentions rollback.", "Not Met: Incorrect explanation.")])
+        q = parse_question_docx(data, "rubric.docx")[0]
+        self.assertEqual(q["attainment_rubric"]["partial"], "Mentions rollback.")
+        self.assertEqual(q["question"], "Explain atomicity.")
+
+    def test_word_template_round_trip(self):
+        template = Path(__file__).resolve().parents[1] / "faculty-portal" / "question-rubric.docx"
+        rows = parse_question_docx(template.read_bytes(), template.name)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(set(rows[0]["attainment_rubric"]), {"met", "partial", "not_met"})
+        self.assertEqual(len(match_question_rubrics(rows, {"q1": rows[0]["question"], "q2": rows[1]["question"]})), 2)
+
+    def test_word_incomplete_rubric_rejected(self):
+        data = document_bytes(lambda doc: [doc.add_paragraph(s) for s in (
+            "1. Explain atomicity.", "Met: All operations commit or none do.", "Not Met: Incorrect.")])
+        with self.assertRaisesRegex(ValueError, "Partially Met"):
+            parse_question_docx(data, "rubric.docx")
+
     def test_rejects_wrong_extension_and_empty_document(self):
         data = document_bytes(lambda document: document.add_paragraph("Course notes only."))
         with self.assertRaisesRegex(ValueError, "DOCX|docx"):
@@ -108,6 +131,21 @@ class QuestionImportTests(unittest.TestCase):
             parse_question_csv(formula_csv, "questions.csv")
         with self.assertRaisesRegex(ValueError, "Question column"):
             parse_question_csv(b"Topic,Answer\nACID,Atomicity\n", "questions.csv")
+
+    def test_excel_rubric_rejects_incomplete_and_ambiguous_rows(self):
+        header = ["Question", "Met", "Partially Met", "Not Met"]
+        row = ["What is a transaction?", "All steps", "Some steps", "No relevant steps"]
+        for rows, error in [
+            ([header[:-1], row], "one column each"),
+            ([header, row[:-1]], "Row 2"),
+            ([header, [*row[:-1], "=A2"]], "formula"),
+            ([header, row, row], "Row 3"),
+        ]:
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, error):
+                parse_question_xlsx(workbook_bytes(lambda w: [w.active.append(r) for r in rows]), "rubric.xlsx")
+        rows = parse_question_xlsx(workbook_bytes(lambda w: [w.active.append(r) for r in (header, row)]), "rubric.xlsx")
+        with self.assertRaisesRegex(ValueError, "more than once"):
+            match_question_rubrics(rows, {"q1": row[0], "q2": row[0]})
 
     def test_file_dispatch_and_unsupported_format(self):
         questions = parse_question_file(

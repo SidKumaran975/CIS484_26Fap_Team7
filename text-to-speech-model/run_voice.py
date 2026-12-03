@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import sys
 
@@ -18,7 +19,13 @@ REFERENCE_AUDIO_PATH = os.environ.get(
 )
 
 
-def synthesize(text: str, output_path: str, reference_audio: str = REFERENCE_AUDIO_PATH) -> None:
+def load_voice_model():
+    device = os.environ.get("TTS_DEVICE", "cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Loading XTTS v2 model on {device.upper()}...", flush=True)
+    return TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(device)
+
+
+def synthesize(text: str, output_path: str, reference_audio: str = REFERENCE_AUDIO_PATH, *, tts=None) -> None:
     # 1. VERIFY AUDIO SAMPLE PATH
     # Check that the voice sample exists at the exact path before proceeding
     if not os.path.exists(reference_audio):
@@ -29,10 +36,8 @@ def synthesize(text: str, output_path: str, reference_audio: str = REFERENCE_AUD
 
     # 2. LOAD XTTS MODEL
     # Loads the XTTS v2 model into memory (will download weights on the first run)
-    print("\nLoading XTTS v2 model...")
-    device = os.environ.get("TTS_DEVICE", "cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Using {device.upper()} for speech synthesis.")
-    tts = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(device)
+    if tts is None:
+        tts = load_voice_model()
 
     # 3. SYNTHESIZE SPEECH
     # Clones the vocal characteristics from Sid.wav and generates the speech file
@@ -47,11 +52,23 @@ def synthesize(text: str, output_path: str, reference_audio: str = REFERENCE_AUD
 
 def main():
     parser = argparse.ArgumentParser(description="Synthesize assessment speech")
-    parser.add_argument("--text", required=True, help="Text to speak")
-    parser.add_argument("--output", required=True, help="Output WAV path")
+    parser.add_argument("--text", help="Text to speak")
+    parser.add_argument("--output", help="Output WAV path")
+    parser.add_argument("--jobs-json", help="Local JSON file of speech jobs; reuse one model for the batch")
     parser.add_argument("--reference-audio", default=REFERENCE_AUDIO_PATH, help="Professor reference WAV")
     args = parser.parse_args()
-    synthesize(args.text, args.output, args.reference_audio)
+    if args.jobs_json:
+        with open(args.jobs_json, encoding="utf-8") as stream:
+            jobs = json.load(stream)
+        if jobs:
+            tts = load_voice_model()
+            for number, job in enumerate(jobs, 1):
+                print(f"XTTS batch {number}/{len(jobs)}", flush=True)
+                synthesize(job["text"], job["output"], args.reference_audio, tts=tts)
+    else:
+        if args.text is None or args.output is None:
+            parser.error("--text and --output are required without --jobs-json")
+        synthesize(args.text, args.output, args.reference_audio)
 
 
 if __name__ == "__main__":

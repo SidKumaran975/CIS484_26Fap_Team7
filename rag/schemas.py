@@ -7,11 +7,17 @@ class RubricCriterion(BaseModel):
     id: str
     description: str
     required: bool = True
+    scope: Literal["question"] | None = None
+    rating_descriptions: dict[str, str] | None = None
+    met: str = ""
+    partial: str = ""
+    accepted_variations: str = ""
 
 
 class Question(BaseModel):
     id: str
     prompt: str
+    spoken_prompt: str | None = None
     objectives: list[str] = Field(default_factory=list)
     rubric: list[RubricCriterion]
 

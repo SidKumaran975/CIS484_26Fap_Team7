@@ -1,11 +1,13 @@
 import os
+import json
 import subprocess
 import sys
 import threading
+from tempfile import TemporaryDirectory
 from hashlib import sha256
 from pathlib import Path
 
-from .analytics import analytics_stage
+from .analytics import analytics_stage, current_run
 from .config import ROOT_DIR, Settings
 from .profiles import profile_paths
 
@@ -45,7 +47,7 @@ class MediaGenerator:
         if not path.is_file() or path.stat().st_size == 0:
             raise RuntimeError(f"{label} did not produce a usable file: {path}")
 
-    def _run(self, command: list[str], cwd: Path, label: str) -> None:
+    def _run(self, command: list[str], cwd: Path, label: str, *, timeout: int | None = None) -> None:
         environment = os.environ.copy()
         environment.setdefault("NUMBA_CACHE_DIR", str(self.numba_cache))
         environment.setdefault("MPLCONFIGDIR", str(self.numba_cache / "matplotlib"))
@@ -55,19 +57,17 @@ class MediaGenerator:
                 cwd=cwd,
                 check=True,
                 env=environment,
-                timeout=self.settings.media_generation_timeout,
+                timeout=timeout if timeout is not None else self.settings.media_generation_timeout,
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(
-                f"{label} exceeded {self.settings.media_generation_timeout} seconds"
+                f"{label} exceeded its time limit"
             ) from exc
         except subprocess.CalledProcessError as exc:
             raise RuntimeError(f"{label} failed with exit code {exc.returncode}") from exc
 
-    def generate(self, text: str, examiner: dict | None = None) -> str | None:
+    def _paths(self, text: str, examiner: dict | None, speech_only: bool = False):
         mode = self.settings.media_mode
-        if mode == "none":
-            return None
         if mode not in {"audio", "avatar"}:
             raise ValueError("MEDIA_MODE must be none, audio, or avatar")
         avatar, reference_audio = self.avatar, self.reference_audio
@@ -94,7 +94,18 @@ class MediaGenerator:
         media_id = sha256("\n".join(cache_parts).encode("utf-8")).hexdigest()[:24]
         audio_path = self.settings.media_dir / f"{media_id}.wav"
         video_path = self.settings.media_dir / f"{media_id}.mp4"
-        final_path = video_path if mode == "avatar" else audio_path
+        render_video = mode == "avatar" and not speech_only
+        final_path = video_path if render_video else audio_path
+        return avatar, reference_audio, audio_path, video_path, final_path
+
+    def generate(self, text: str, examiner: dict | None = None, *, speech_only: bool = False) -> str | None:
+        if self.settings.media_mode == "none":
+            return None
+        avatar, reference_audio, audio_path, video_path, final_path = self._paths(text, examiner, speech_only)
+        render_video = final_path == video_path
+        recorder = current_run()
+        if recorder:
+            recorder.add_metric("media_cache_hit", final_path.is_file() and final_path.stat().st_size > 0)
         if final_path.is_file() and final_path.stat().st_size:
             return f"/api/media/{final_path.name}"
 
@@ -103,46 +114,116 @@ class MediaGenerator:
                 return f"/api/media/{final_path.name}"
             self.settings.media_dir.mkdir(parents=True, exist_ok=True)
             self.numba_cache.mkdir(parents=True, exist_ok=True)
-            audio_path.unlink(missing_ok=True)
-            with analytics_stage("text_to_speech"):
-                self._run(
-                    [
-                        self.tts_python,
-                        str(self.tts_script),
-                        "--text",
-                        text,
-                        "--output",
-                        str(audio_path),
-                        "--reference-audio",
-                        str(reference_audio),
-                    ],
-                    self.tts_script.parent,
-                    "XTTS speech generation",
-                )
-            self._verify_output(audio_path, "XTTS speech generation")
-            if mode == "avatar":
-                video_path.unlink(missing_ok=True)
-                with analytics_stage("wav2lip"):
-                    self._run(
-                        [
-                            self.wav2lip_python,
-                            str(self.wav2lip_script),
-                            "--checkpoint_path",
-                            str(self.checkpoint),
-                            "--face",
-                            str(avatar),
-                            "--audio",
-                            str(audio_path),
-                            "--outfile",
-                            str(video_path),
-                            "--resize_factor",
-                            str(self.settings.wav2lip_resize_factor),
-                            "--pads", *self.wav2lip_pads,
-                            "--face_det_batch_size", os.environ.get("FACE_DET_BATCH_SIZE", "1"),
-                            "--wav2lip_batch_size", os.environ.get("WAV2LIP_BATCH_SIZE", "8"),
-                        ],
-                        self.wav2lip_dir,
-                        "Wav2Lip avatar generation",
-                    )
-                self._verify_output(video_path, "Wav2Lip avatar generation")
+            # Faculty preparation and live follow-ups run in different processes.
+            # Isolate Wav2Lip's temp/result.avi and expose only finished clips.
+            with TemporaryDirectory(dir=self.settings.media_dir) as directory:
+                work = Path(directory).resolve()
+                if not audio_path.is_file() or not audio_path.stat().st_size:
+                    staged_audio = work / audio_path.name
+                    with analytics_stage("text_to_speech"):
+                        self._run(
+                            [
+                                self.tts_python,
+                                str(self.tts_script),
+                                "--text",
+                                text,
+                                "--output",
+                                str(staged_audio),
+                                "--reference-audio",
+                                str(reference_audio),
+                            ],
+                            self.tts_script.parent,
+                            "XTTS speech generation",
+                        )
+                    self._verify_output(staged_audio, "XTTS speech generation")
+                    staged_audio.replace(audio_path)
+                if render_video:
+                    staged_video = work / video_path.name
+                    with analytics_stage("wav2lip"):
+                        self._run(
+                            [
+                                self.wav2lip_python,
+                                str(self.wav2lip_script),
+                                "--checkpoint_path",
+                                str(self.checkpoint),
+                                "--face",
+                                str(avatar),
+                                "--audio",
+                                str(audio_path),
+                                "--outfile",
+                                str(staged_video),
+                                "--resize_factor",
+                                str(self.settings.wav2lip_resize_factor),
+                                "--pads", *self.wav2lip_pads,
+                                "--face_det_batch_size", os.environ.get("FACE_DET_BATCH_SIZE", "1"),
+                                "--wav2lip_batch_size", os.environ.get("WAV2LIP_BATCH_SIZE", "8"),
+                            ],
+                            work,
+                            "Wav2Lip avatar generation",
+                        )
+                    self._verify_output(staged_video, "Wav2Lip avatar generation")
+                    staged_video.replace(final_path)
             return f"/api/media/{final_path.name}"
+
+    def generate_many(self, prompts: list[str], examiner: dict | None = None, progress=None) -> list[str | None]:
+        """Publication-only batches; release XTTS before loading Wav2Lip."""
+        if self.settings.media_mode == "none":
+            return [None for _ in prompts]
+        if not prompts:
+            return []
+        notify = progress or (lambda stage: None)
+        with self.lock:
+            self.settings.media_dir.mkdir(parents=True, exist_ok=True)
+            self.numba_cache.mkdir(parents=True, exist_ok=True)
+            plans = [self._paths(text, examiner) for text in prompts]
+            avatar, voice = plans[0][:2]
+            def ready(path):
+                return path.is_file() and path.stat().st_size > 0
+            with TemporaryDirectory(dir=self.settings.media_dir) as directory:
+                work = Path(directory).resolve()
+                audio_jobs, video_jobs = {}, {}
+                for text, (_, _, audio_path, video_path, final_path) in zip(prompts, plans):
+                    if ready(final_path):
+                        continue
+                    if not ready(audio_path):
+                        audio_jobs[audio_path] = {"text": text, "output": str(work / audio_path.name)}
+                    if final_path == video_path:
+                        video_jobs[video_path] = {"audio": str(audio_path), "outfile": str(work / video_path.name)}
+                if not audio_jobs and not video_jobs:
+                    notify("All question media already prepared; reusing cached clips.")
+                if audio_jobs:
+                    notify(f"Generating {len(audio_jobs)} audio clips with one XTTS model.")
+                    jobs_path = work / "audio-jobs.json"
+                    jobs_path.write_text(json.dumps(list(audio_jobs.values())), encoding="utf-8")
+                    with analytics_stage("text_to_speech"):
+                        self._run([self.tts_python, str(self.tts_script), "--jobs-json", str(jobs_path),
+                                   "--reference-audio", str(voice)], self.tts_script.parent,
+                                  "XTTS batch", timeout=self.settings.media_generation_timeout * len(audio_jobs))
+                    for destination, job in audio_jobs.items():
+                        staged = Path(job["output"])
+                        self._verify_output(staged, "XTTS batch")
+                        staged.replace(destination)
+                if video_jobs:
+                    notify(f"Rendering {len(video_jobs)} video clips with one Wav2Lip model.")
+                    jobs_path = work / "video-jobs.json"
+                    jobs_path.write_text(json.dumps(list(video_jobs.values())), encoding="utf-8")
+                    first = next(iter(video_jobs.values()))
+                    with analytics_stage("wav2lip"):
+                        self._run([self.wav2lip_python, str(self.wav2lip_script),
+                                   "--checkpoint_path", str(self.checkpoint), "--face", str(avatar),
+                                   "--audio", first["audio"], "--outfile", first["outfile"],
+                                   "--resize_factor", str(self.settings.wav2lip_resize_factor),
+                                   "--pads", *self.wav2lip_pads,
+                                   "--face_det_batch_size", os.environ.get("FACE_DET_BATCH_SIZE", "1"),
+                                   "--wav2lip_batch_size", os.environ.get("WAV2LIP_BATCH_SIZE", "8"),
+                                   "--jobs-json", str(jobs_path)], work, "Wav2Lip batch",
+                                  timeout=self.settings.media_generation_timeout * len(video_jobs))
+                    for destination, job in video_jobs.items():
+                        staged = Path(job["outfile"])
+                        self._verify_output(staged, "Wav2Lip batch")
+                        staged.replace(destination)
+            results = []
+            for _, _, _, _, final_path in plans:
+                self._verify_output(final_path, "Prepared examiner media")
+                results.append(f"/api/media/{final_path.name}")
+            return results

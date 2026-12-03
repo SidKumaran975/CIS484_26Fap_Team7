@@ -1,3 +1,7 @@
+# Live portal integration
+
+The shared accessibility CSS and JavaScript are now loaded by the faculty dashboard, attainment report and student exam page. Each has a settings button and skip link. The portal theme stylesheet maps common interface tokens and adjusts text sizing. Preferences are browser-origin specific. Full WCAG conformance is not claimed: test all controls, screen readers, contrast, zoom and responsive layouts before release.
+
 # Settings and Accessibility — standalone draft
 
 This folder is separate from the live application. It has not been installed in either portal. The local study-hub files are also unchanged. No Python packages or database migration are required.

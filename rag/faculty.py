@@ -13,6 +13,8 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request
 
+from .attainment_metrics import question_rating_metric
+from .rubric import exam_question_criteria
 from .config import ROOT_DIR, Settings
 from .engine import AssessmentEngine
 from .schemas import AssessmentDefinition, Question, RubricCriterion
@@ -71,15 +73,30 @@ def require_portal_student(request: Request) -> dict:
     return user
 
 
-def list_published_exams() -> list[dict]:
+def list_published_exams(student_id: int | None = None) -> list[dict]:
+    from .exam_access import initialize_assignments
     with _connect() as connection:
+        initialize_assignments(connection)
         rows = connection.execute(
             """SELECT e.id AS exam_id, e.title, e.published_at,
-                      co.code AS course, co.name AS course_name, co.term
+                      co.code AS course, co.name AS course_name, co.term,
+                      CASE WHEN publication.ExamID IS NOT NULL
+                           THEN json_extract(publication.PayloadJSON, '$.seconds_per_question')
+                           ELSE json_extract(e.settings, '$.seconds_per_question')
+                      END AS seconds_per_question
                FROM exams e JOIN courses co ON co.id=e.course_id
-               WHERE e.status='published' ORDER BY e.published_at DESC"""
+               LEFT JOIN EXAM_PUBLICATION publication ON publication.ExamID=e.id
+               WHERE e.status='published' AND (? IS NULL OR EXISTS (
+                    SELECT 1 FROM EXAM_ASSIGNMENT a WHERE a.ExamID=e.id AND a.StudentID=?
+                )) ORDER BY e.published_at DESC""", (student_id, student_id)
         ).fetchall()
-    return [dict(row) for row in rows]
+    exams = [dict(row) for row in rows]
+    for exam in exams:
+        try:
+            exam['seconds_per_question'] = max(1, int(exam['seconds_per_question'] or 180))
+        except (TypeError, ValueError):
+            exam['seconds_per_question'] = 180
+    return exams
 
 
 def load_published_exam(exam_id: str) -> tuple[dict, Path]:
@@ -96,7 +113,8 @@ def assessment_from_exam(exam: dict) -> AssessmentDefinition:
     for question_number, raw in enumerate(exam.get("questions", []), start=1):
         question_id = str(raw.get("id") or f"Q{question_number:03d}")
         key_points = [str(point).strip() for point in raw.get("key_points", []) if str(point).strip()]
-        if not key_points:
+        ratings = raw.get("attainment_rubric")
+        if not key_points and not ratings:
             key_points = ["The response directly and accurately addresses the question."]
         objective_ids: list[str] = []
         rubric: list[RubricCriterion] = []
@@ -105,11 +123,25 @@ def assessment_from_exam(exam: dict) -> AssessmentDefinition:
             criterion_id = f"{question_id}_R{point_number}"
             objectives[objective_id] = point
             objective_ids.append(objective_id)
-            rubric.append(RubricCriterion(id=criterion_id, description=point, required=True))
+            if not ratings:
+                rubric.append(RubricCriterion(id=criterion_id, description=point, required=True))
+        if raw.get("rubric"):
+            rubric = exam_question_criteria(raw, question_id)
+        if ratings:
+            metric = question_rating_metric(question_id, ratings)
+            rubric.append(RubricCriterion(id=metric["criterion_id"], description=metric["text"],
+                                          rating_descriptions=ratings, scope="question"))
+        for metric in exam.get("attainment_metrics", []):
+            rubric.append(RubricCriterion(
+                id=f"{question_id}_{metric['id']}",
+                description=metric["metric"],
+                rating_descriptions={"met": metric["met"], "partial": metric["partially_met"], "not_met": metric["not_met"]},
+            ))
         questions.append(
             Question(
                 id=question_id,
                 prompt=str(raw.get("question", "")).strip(),
+                spoken_prompt=str(raw.get("spoken_prompt") or raw.get("question") or "").strip(),
                 objectives=objective_ids,
                 rubric=rubric,
             )
@@ -139,6 +171,7 @@ class FacultyAssessmentManager:
         course_id = str(exam["course_id"])
         course_settings = replace(
             self.settings,
+            max_follow_ups=(self.settings.max_follow_ups if exam.get("max_follow_ups") is None else int(exam["max_follow_ups"])),
             course_content_dir=FACULTY_COURSE_STORAGE / course_id / "materials",
             vector_db_path=FACULTY_INDEX_STORAGE / course_id / "qdrant",
         )
@@ -148,6 +181,7 @@ class FacultyAssessmentManager:
             exam_id=exam_id,
         )
         engine.examiner = exam.get("examiner")
+        engine.seconds_per_question = max(1, int(exam.get("seconds_per_question") or 180))
         return engine
 
     def engine_for_session(

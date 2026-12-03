@@ -196,10 +196,10 @@ input[type=file]::file-selector-button:hover{background:#4c3672;border-color:var
 .builder-nav{padding:16px;position:sticky;top:24px}
 .builder-step{display:flex;gap:12px;padding:12px;border-radius:12px;color:var(--muted);width:100%;border:0;background:none;text-align:left}
 .builder-step:hover{background:#1c1426}
-.builder-step.active{background:#21172c;color:#fff}
+.builder-step .flag-incomplete{display:none;margin-left:6px;font-size:12px;font-weight:800;color:#ffb3c1;text-transform:uppercase;letter-spacing:.04em}
+.builder-step.incomplete .flag-incomplete{display:inline}
 .stepnum{width:28px;height:28px;border-radius:9px;border:1.5px solid var(--stroke);display:grid;place-items:center;flex:0 0 auto;font-size:13px;font-weight:800}
-.builder-step.active .stepnum{background:var(--purple-bright);border-color:transparent}
-.builder-step.done .stepnum{background:#11281e;border-color:#245c45;color:#75d6a7}
+.builder-step.incomplete .stepnum{background:#3b1d27;border-color:var(--danger);color:#ffd0d9}
 .preview-box{padding:16px;background:#120f18;border:1px solid var(--line);border-radius:14px;margin-top:14px;font-size:14px}
 .summary{margin:10px 0 0;padding:0;list-style:none}
 .summary li{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid #241c2f;color:var(--muted)}
@@ -208,10 +208,10 @@ input[type=file]::file-selector-button:hover{background:#4c3672;border-color:var
 .status{padding:13px 16px;border-radius:12px;font-size:14px;margin-top:18px;border:1px solid}
 .status.info{background:#1b1530;border-color:#3e2f63;color:#d6c8f5}
 .status.error{background:#2c151d;border-color:#6b2d3d;color:#ffb9c6}
-.status.success{background:#11281e;border-color:#245c45;color:#9be3c0}
+.status.success{background:#1b1530;border-color:#3e2f63;color:#d6c8f5}  /* same as info: only errors get a color */
 .status code{background:rgba(255,255,255,.07);padding:1px 5px;border-radius:5px}
 .q{background:#120f18;border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:14px;transition:.2s}
-.q.approved{border-color:#245c45;box-shadow:inset 3px 0 0 var(--success)}
+.q.pending{border-color:var(--danger);box-shadow:inset 3px 0 0 var(--danger)}
 .q-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px;flex-wrap:wrap}
 .q-head .left{display:flex;align-items:center;gap:10px}
 .q-tools{display:flex;gap:6px;flex-wrap:wrap}
@@ -257,15 +257,16 @@ summary{cursor:pointer;color:var(--muted)}
 /* ---------- builder steps: each step reads as its own block ---------- */
 .step-card{border-top:5px solid var(--stroke);transition:border-color .2s}
 .step-card.section{margin-top:30px}
-.step-card.is-active{border-top-color:var(--purple-bright);box-shadow:0 0 0 1px var(--purple-bright),var(--shadow)}
-.step-card.is-done{border-top-color:var(--success)}
+.step-card.is-incomplete{border-top-color:var(--danger)}
+.step-card .step-missing{display:none;margin:6px 0 0;color:#ffb3c1;font-size:15px;font-weight:700}
+.step-card.is-incomplete .step-missing{display:block}
 .step-card > .section-head{margin:-20px -20px 20px;padding:16px 20px;border-bottom:1.5px solid var(--line);
   background:color-mix(in srgb, var(--purple-bright) 10%, transparent);border-radius:13px 13px 0 0}
 .step-card > .section-head h2{display:flex;align-items:center;gap:12px;font-size:20px}
 .stepchip{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;font-size:16px;font-weight:850;flex:0 0 auto;
   background:var(--panel-3);border:1.5px solid var(--stroke);color:var(--text)}
-.step-card.is-active .stepchip{background:var(--purple-bright);border-color:var(--purple-bright)}
-.step-card.is-done .stepchip{background:#11281e;border-color:var(--success);color:#9be3c0}
+.step-card.is-incomplete .stepchip{background:#3b1d27;border-color:var(--danger);color:#ffd0d9}
+#view-builder .badge.green{border-color:#553570;background:#251733;color:#c9a6e8}  /* "Ready" etc. stay neutral in the builder */
 
 /* ---------- misc ---------- */
 .spinner{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;
@@ -442,7 +443,7 @@ summary{cursor:pointer;color:var(--muted)}
         <div>
           <!-- 1 -->
           <div class="card panel step-card" id="step-1">
-            <div class="section-head"><div><h2><span class="stepchip">1</span>Basic Information</h2><p>What students will see.</p></div></div>
+            <div class="section-head"><div><h2><span class="stepchip">1</span>Basic Information</h2><p>What students will see.</p><p class="step-missing" id="missing-1" role="status"></p></div></div>
             <div class="form-grid">
               <div class="full"><label for="title">Exam Name</label><input class="input" id="title" placeholder="Midterm oral exam" maxlength="200"></div>
               <div class="full"><label for="courseSel">Course</label><select id="courseSel"></select></div>
@@ -454,7 +455,7 @@ summary{cursor:pointer;color:var(--muted)}
           <!-- 2 -->
           <div class="card panel section step-card" id="step-2">
             <div class="section-head">
-              <div><h2><span class="stepchip">2</span>Source Material</h2><p id="sourceHint">Pick a course to see its documents.</p></div>
+              <div><h2><span class="stepchip">2</span>Source Material</h2><p id="sourceHint">Pick a course to see its documents.</p><p class="step-missing" id="missing-2" role="status"></p></div>
               <button class="btn ghost small hidden" id="manageDocsBtn">Manage documents →</button>
             </div>
             <div id="sourceDocs"></div>
@@ -467,7 +468,7 @@ summary{cursor:pointer;color:var(--muted)}
 
           <!-- 3 -->
           <div class="card panel section step-card" id="step-3">
-            <div class="section-head"><div><h2><span class="stepchip">3</span>Question Settings</h2><p>These become instructions in the prompt sent to Llama 3.</p></div></div>
+            <div class="section-head"><div><h2><span class="stepchip">3</span>Question Settings</h2><p>These become instructions in the prompt sent to Llama 3.</p><p class="step-missing" id="missing-3" role="status"></p></div></div>
             <div class="form-grid">
               <div class="full">
                 <label for="difficulty">Difficulty</label>
@@ -500,7 +501,7 @@ summary{cursor:pointer;color:var(--muted)}
           <!-- 4 -->
           <div class="card panel section step-card hidden" id="step-4">
             <div class="section-head">
-              <div><h2><span class="stepchip">4</span>Review Questions</h2><p>Nothing reaches students until every question is approved and you publish. Edit anything.</p></div>
+              <div><h2><span class="stepchip">4</span>Review Questions</h2><p>Nothing reaches students until every question is approved and you publish. Edit anything.</p><p class="step-missing" id="missing-4" role="status"></p></div>
               <span class="badge purple" id="approvedCount"></span>
             </div>
             <div id="questions"></div>
@@ -513,10 +514,10 @@ summary{cursor:pointer;color:var(--muted)}
 
         <aside>
           <div class="card builder-nav">
-            <button class="builder-step active" data-step="1"><div class="stepnum">1</div><div><strong>Basics</strong><div class="sub">Name, course, timing</div></div></button>
-            <button class="builder-step" data-step="2"><div class="stepnum">2</div><div><strong>Sources</strong><div class="sub">Course documents</div></div></button>
-            <button class="builder-step" data-step="3"><div class="stepnum">3</div><div><strong>Settings</strong><div class="sub">Difficulty and style</div></div></button>
-            <button class="builder-step" data-step="4"><div class="stepnum">4</div><div><strong>Review</strong><div class="sub">Approve and publish</div></div></button>
+            <button class="builder-step" data-step="1"><div class="stepnum">1</div><div><strong>Basics</strong><span class="flag-incomplete">Incomplete</span><div class="sub">Name, course, timing</div></div></button>
+            <button class="builder-step" data-step="2"><div class="stepnum">2</div><div><strong>Sources</strong><span class="flag-incomplete">Incomplete</span><div class="sub">Course documents</div></div></button>
+            <button class="builder-step" data-step="3"><div class="stepnum">3</div><div><strong>Settings</strong><span class="flag-incomplete">Incomplete</span><div class="sub">Difficulty and style</div></div></button>
+            <button class="builder-step" data-step="4"><div class="stepnum">4</div><div><strong>Review</strong><span class="flag-incomplete">Incomplete</span><div class="sub">Approve and publish</div></div></button>
             <div class="preview-box">
               <strong>Generation Summary</strong>
               <ul class="summary" id="summary"></ul>
@@ -535,15 +536,23 @@ summary{cursor:pointer;color:var(--muted)}
         .crumbs .sep{opacity:.6}
         .crumbs .here{color:var(--text);font-weight:800}
         .drill{cursor:pointer}
-        .drill:hover{background:#1b1523}
-        .drill:focus-visible{outline:2px solid #8a4dcc;outline-offset:-2px}
-        .table-row.sessions{grid-template-columns:1.3fr .7fr 1fr .8fr 1fr 1fr}
+        /* Hover/focus: a light lavender outline that stands out from the darker purple container border. */
+        .drill{border-radius:10px;transition:background .15s, box-shadow .15s}
+        .drill:hover,.drill:focus-visible{background:#251a35;box-shadow:inset 0 0 0 2px #d4b8ff;outline:none}
+        /* One line per cell and every column left-aligned, so rows line up instead of staggering. */
+        #analyticsTable .table-row,#systemTable .table-row{align-items:center}
+        #systemTable .table-row > *,
+        #analyticsTable .table-row > *{min-width:0;text-align:left;justify-self:stretch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        .table-row.a-runs{grid-template-columns:1.2fr 1.3fr .8fr .7fr 1fr}
+        .table-row.a-courses{grid-template-columns:.8fr 1.6fr 1fr .7fr .7fr}
+        .table-row.a-exams{grid-template-columns:1.8fr 1fr 1.3fr .7fr .8fr}
+        .table-row.sessions{grid-template-columns:1.2fr 1fr .7fr .9fr 1fr 1.1fr 1.1fr}
         .table-row .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}
         .table-row a.session-link{color:#c9a6e8;font-weight:800}
         .sys-stats{margin-top:18px}
         .sys-stats>summary{font-weight:800;font-size:15px;padding:4px 0}
         .sys-stats[open]>summary{margin-bottom:14px}
-        @media (max-width:760px){.table-row.sessions{grid-template-columns:1fr auto}}
+        @media (max-width:760px){.table-row.sessions,.table-row.a-courses,.table-row.a-exams,.table-row.a-runs{grid-template-columns:1fr auto}}
       </style>
       <div class="topbar">
         <div><h1>Analytics</h1><p>Pick a course, then an exam, to see each student's session. Click a Session ID to open that student's attainment report.</p></div>
@@ -1179,13 +1188,20 @@ function updateBuilderChrome() {
     ["Difficulty", label], ["Styles", s.styles.length || "none"], ["Follow-ups", s.include_follow_ups ? "On" : "Off"],
     ["Status", state.b.status === "published" ? "Published" : state.b.examId ? "Draft" : "Not generated"],
   ].map(([k, v]) => `<li><span>${k}</span><span>${esc(v)}</span></li>`).join("");
-  const done = { 1: !!(s.title && c), 2: !!(c && picked), 3: s.styles.length > 0, 4: qs.length > 0 && approved === qs.length };
-  const firstOpen = [1, 2, 3, 4].find(n => !done[n]) || 4;
+  // Only incomplete steps get a color (red), with the reason in words. Everything else looks the same.
+  const pending = qs.length - approved;
+  const missing = {
+    1: !s.title && !c ? "Add an exam name and pick a course." : !s.title ? "Add an exam name." : !c ? "Pick a course." : "",
+    2: !c ? "Pick a course in step 1 to see its documents." : !picked ? "Select at least one document." : "",
+    3: s.styles.length ? "" : "Turn on at least one question style.",
+    4: qs.length && pending ? `${plural(pending, "question")} still ${pending === 1 ? "needs" : "need"} review.` : "",
+  };
   document.querySelectorAll(".builder-step").forEach(b => {
-    const n = Number(b.dataset.step);
-    b.classList.toggle("done", done[n]); b.classList.toggle("active", n === firstOpen);
+    const n = Number(b.dataset.step), bad = !!missing[n];
+    b.classList.toggle("incomplete", bad);
+    b.setAttribute("aria-label", `Step ${n}: ${b.querySelector("strong").textContent}${bad ? ", incomplete" : ""}`);
     const card = $("step-" + n);
-    if (card) { card.classList.toggle("is-done", done[n]); card.classList.toggle("is-active", n === firstOpen && !done[n]); }
+    if (card) { card.classList.toggle("is-incomplete", bad); $("missing-" + n).textContent = missing[n]; }
   });
   const canPublish = qs.length > 0 && approved === qs.length && !state.busy;
   $("publishBtn").disabled = $("publishTopBtn").disabled = !canPublish;
@@ -1193,7 +1209,7 @@ function updateBuilderChrome() {
   $("generateBtn").disabled = state.busy;
   $("importQuestionsBtn").disabled = state.busy;
   $("approvedCount").textContent = qs.length ? `${approved} of ${qs.length} approved` : "";
-  $("approvedCount").className = "badge " + (qs.length && approved === qs.length ? "green" : "purple");
+  $("approvedCount").className = "badge " + (qs.length && approved === qs.length ? "purple" : "red");
 }
 document.querySelectorAll(".builder-step").forEach(b => b.onclick = () => {
   const el = $("step-" + b.dataset.step); if (!el.classList.contains("hidden")) el.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1259,10 +1275,10 @@ function renderQuestions() {
   const box = $("questions"); box.innerHTML = "";
   state.b.questions.forEach((q, i) => {
     const div = document.createElement("div");
-    div.className = "q" + (q.approved ? " approved" : "");
+    div.className = "q" + (q.approved ? " approved" : " pending");
     div.innerHTML = `
       <div class="q-head">
-        <div class="left"><strong>Question ${i + 1}</strong>${q.approved ? `<span class="badge green">Approved</span>` : `<span class="badge purple">Needs review</span>`}</div>
+        <div class="left"><strong>Question ${i + 1}</strong>${q.approved ? `<span class="badge purple">Approved</span>` : `<span class="badge red">Needs review</span>`}</div>
         <div class="q-tools">
           <button class="btn ${q.approved ? "secondary" : ""} small" data-act="approve">${q.approved ? "Unapprove" : "Approve"}</button>
           <button class="btn secondary small" data-act="regen">Regenerate</button>
@@ -1279,7 +1295,7 @@ function renderQuestions() {
       const f = t.dataset.field;
       q[f] = f === "key_points" ? t.value.split("\n").map(s => s.trim()).filter(Boolean) : t.value;
       if (q.approved) { q.approved = false; div.classList.remove("approved");
-        div.querySelector(".q-head .badge").outerHTML = `<span class="badge purple">Needs review</span>`;
+        div.querySelector(".q-head .badge").outerHTML = `<span class="badge red">Needs review</span>`; div.classList.add("pending");
         const a = div.querySelector('[data-act="approve"]'); a.textContent = "Approve"; a.classList.remove("secondary"); updateBuilderChrome(); }
     }));
     div.querySelector('[data-act="approve"]').onclick = () => { q.approved = !q.approved; renderQuestions(); };
@@ -1354,9 +1370,10 @@ async function renderCourses() {
   $("analyticsHeading").textContent = "Your Courses";
   $("analyticsStatus").textContent = courses.length ? "Pick a course to see its exams." : "";
   $("analyticsTable").innerHTML = courses.length
-    ? `<div class="table-row head"><span>Course</span><span>Term</span><span>Exams</span><span>Sessions</span></div>` + courses.map(c => `
-      <div class="table-row drill" role="button" tabindex="0" data-course="${esc(c.course_id)}">
-        <div><strong>${esc(c.course_code)}</strong><div class="sub">${esc(c.course_name)}</div></div>
+    ? `<div class="table-row a-courses head"><span>Course</span><span class="hide-mobile">Name</span><span class="hide-mobile">Term</span><span class="hide-mobile">Exams</span><span>Sessions</span></div>` + courses.map(c => `
+      <div class="table-row a-courses drill" role="button" tabindex="0" data-course="${esc(c.course_id)}">
+        <div><strong>${esc(c.course_code)}</strong></div>
+        <div class="hide-mobile">${esc(c.course_name || "—")}</div>
         <div class="hide-mobile">${esc(c.term || "—")}</div>
         <div class="hide-mobile">${countOf(c.exam_count, "exam")}</div>
         <div>${countOf(c.session_count, "session")}</div>
@@ -1370,12 +1387,13 @@ async function renderExams() {
   $("analyticsHeading").textContent = `${course.course_code} Exams`;
   $("analyticsStatus").textContent = exams.length ? "Pick an exam to see each student's session." : "";
   $("analyticsTable").innerHTML = exams.length
-    ? `<div class="table-row head"><span>Exam</span><span>Status</span><span>Published</span><span>Sessions</span></div>` + exams.map(e => `
-      <div class="table-row drill" role="button" tabindex="0" data-exam="${esc(e.exam_id)}">
+    ? `<div class="table-row a-exams head"><span>Exam</span><span class="hide-mobile">Status</span><span class="hide-mobile">Published</span><span>Sessions</span><span class="hide-mobile">Completed</span></div>` + exams.map(e => `
+      <div class="table-row a-exams drill" role="button" tabindex="0" data-exam="${esc(e.exam_id)}">
         <div><strong>${esc(e.exam_title)}</strong></div>
-        <div class="hide-mobile">${e.exam_status === "published" ? `<span class="badge green">Published</span>` : `<span class="badge gold">${esc(e.exam_status || "Draft")}</span>`}</div>
+        <div class="hide-mobile">${e.exam_status === "published" ? `<span class="badge green">Published</span>` : `<span class="badge gold">Draft</span>`}</div>
         <div class="hide-mobile">${esc(fmtWhen(e.published_at))}</div>
-        <div>${countOf(e.session_count, "session")}<div class="sub">${e.completed_count} completed</div></div>
+        <div>${countOf(e.session_count, "session")}</div>
+        <div class="hide-mobile">${e.completed_count ?? 0} completed</div>
       </div>`).join("")
     : `<div class="empty"><strong>No exams in this course yet</strong><p>Exams you build for ${esc(course.course_code)} will appear here.</p></div>`;
 }
@@ -1386,9 +1404,10 @@ async function renderSessions() {
   $("analyticsHeading").textContent = exam.exam_title;
   $("analyticsStatus").textContent = sessions.length ? `${countOf(sessions.length, "session")}. Click a Session ID to open the attainment report.` : "";
   $("analyticsTable").innerHTML = sessions.length
-    ? `<div class="table-row sessions head"><span>Student Name</span><span>Student ID</span><span>Session ID</span><span>Status</span><span>Start Time</span><span>End Time</span></div>` + sessions.map(s => `
+    ? `<div class="table-row sessions head"><span>Student Name</span><span class="hide-mobile">eID</span><span class="hide-mobile">Student ID</span><span>Session ID</span><span class="hide-mobile">Status</span><span class="hide-mobile">Start Time</span><span class="hide-mobile">End Time</span></div>` + sessions.map(s => `
       <div class="table-row sessions">
-        <div><strong>${esc(s.student_name)}</strong>${s.student_username ? `<div class="sub">${esc(s.student_username)}</div>` : ""}</div>
+        <div><strong>${esc(s.student_name)}</strong></div>
+        <div class="hide-mobile">${esc(s.student_username || "—")}</div>
         <div class="hide-mobile mono">${esc(s.student_id ?? "—")}</div>
         <div><a class="session-link mono" href="/reports/${encodeURIComponent(s.session_id)}" title="${esc(s.session_id)}">${esc(String(s.session_id).slice(0, 8))}</a></div>
         <div class="hide-mobile">${statusBadge(s.status, s.status_label)}</div>
@@ -1424,12 +1443,13 @@ async function loadSystemStats() {
     $("analyticsLatency").textContent = `${(Number(summary.average_duration_ms || 0) / 1000).toFixed(2)} s`;
     $("analyticsEnergy").textContent = `${Number(summary.energy_wh_est || 0).toFixed(4)} Wh`;
     $("systemTable").innerHTML = recent.runs.length
-      ? `<div class="table-row head"><span>Operation</span><span>Result</span><span>Latency</span><span>Tokens</span></div>` + recent.runs.map(r => `
-        <div class="table-row">
-          <div><strong>${esc(String(r.run_type).replaceAll("_", " "))}</strong><div class="sub">${esc(new Date(r.started_at).toLocaleString())}</div></div>
+      ? `<div class="table-row a-runs head"><span>Operation</span><span class="hide-mobile">Started</span><span>Result</span><span class="hide-mobile">Latency</span><span class="hide-mobile">Tokens (in / out)</span></div>` + recent.runs.map(r => `
+        <div class="table-row a-runs">
+          <div><strong>${esc(String(r.run_type).replaceAll("_", " "))}</strong></div>
+          <div class="hide-mobile">${esc(new Date(r.started_at).toLocaleString())}</div>
           <div>${r.success ? `<span class="badge green">Success</span>` : `<span class="badge red">Failed</span>`}</div>
-          <div>${(Number(r.duration_ms || 0) / 1000).toFixed(2)} s</div>
-          <div>${Number(r.input_tokens || 0).toLocaleString()} / ${Number(r.output_tokens || 0).toLocaleString()}</div>
+          <div class="hide-mobile">${(Number(r.duration_ms || 0) / 1000).toFixed(2)} s</div>
+          <div class="hide-mobile">${Number(r.input_tokens || 0).toLocaleString()} / ${Number(r.output_tokens || 0).toLocaleString()}</div>
         </div>`).join("")
       : `<div class="empty"><strong>No runs yet</strong><p>Indexing, generation, and student assessment runs will appear here.</p></div>`;
     $("systemStatus").textContent = `Showing ${recent.runs.length} recent runs.`;

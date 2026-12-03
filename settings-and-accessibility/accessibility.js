@@ -40,7 +40,7 @@
       <section class="a11y-keyboard" aria-labelledby="a11y-keyboard-title"><h3 id="a11y-keyboard-title">Keyboard navigation is always on</h3>
         <p><kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd> move between controls. <kbd>Enter</kbd> opens links and activates buttons. <kbd>Space</kbd> activates buttons and checkboxes. Arrow keys change radio options. <kbd>Esc</kbd> closes this panel.</p>
       </section>
-      <p class="a11y-help">Preferences are saved in this browser and shared between the student and faculty views on this website.</p>
+      <p class="a11y-help">Preferences are saved in this browser for this portal. Student and faculty ports may store separate preferences.</p>
       <p id="a11y-save-status" role="status" aria-live="polite"></p>
       <div class="a11y-actions"><button type="button" data-a11y-reset>Reset preferences</button><button type="button" data-a11y-close>Done</button></div>`;
     document.body.append(dialog);

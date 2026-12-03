@@ -26,6 +26,9 @@ FOLLOW_UP_PREFIX = re.compile(
 BULLET_PREFIX = re.compile(r"^(?:[•\-*]|\d+[.)])\s*")
 
 
+RATING_PREFIX = re.compile(r"^(partially\s+met|not\s+met|met)\s*:\s*", re.IGNORECASE)
+
+
 def _clean(value: str) -> str:
     return " ".join(value.replace("\xa0", " ").split()).strip()
 
@@ -63,12 +66,14 @@ def _new_question(
 
 
 def _table_questions(table: Table, filename: str) -> list[dict]:
-    rows = [[_clean(cell.text) for cell in row.cells] for row in table.rows]
+    rows = [[cell.text.strip() for cell in row.cells] for row in table.rows]
     rows = [row for row in rows if any(row)]
     if not rows:
         return []
 
-    headers = [cell.lower() for cell in rows[0]]
+    headers = [_normalize_header(cell) for cell in rows[0]]
+    if any(label in headers for label in RATING_HEADERS.values()):
+        return _tabular_questions(rows, filename, "Word document", 20)
     question_column = next(
         (i for i, value in enumerate(headers) if "question" in value), None
     )
@@ -103,10 +108,17 @@ def _table_questions(table: Table, filename: str) -> list[dict]:
 def _finalize_questions(questions: list[dict], limit: int) -> list[dict]:
     unique: list[dict] = []
     seen: set[str] = set()
+    strict_rubrics = any("attainment_rubric" in item for item in questions)
     for item in questions:
         normalized = item["question"].casefold()
         if len(item["question"]) < 5 or normalized in seen:
+            if strict_rubrics:
+                raise ValueError("Question rubrics require unique questions of at least five characters.")
             continue
+        if "attainment_rubric" in item:
+            ratings = item["attainment_rubric"]
+            if set(ratings) != {"met", "partial", "not_met"} or any(not text.strip() or len(text) > 500 for text in ratings.values()):
+                raise ValueError(f'Question "{item["question"]}" needs Met, Partially Met, and Not Met descriptions of 1 to 500 characters each.')
         seen.add(normalized)
         item["key_points"] = list(dict.fromkeys(item["key_points"]))
         unique.append(item)
@@ -146,6 +158,17 @@ def parse_question_docx(data: bytes, filename: str, limit: int = 20) -> list[dic
 
         text = _clean(block.text)
         if not text:
+            continue
+        rating = RATING_PREFIX.match(text)
+        if rating:
+            if current is None:
+                raise ValueError("Place rating descriptions after their question.")
+            field = {"met": "met", "partially met": "partial", "not met": "not_met"}[_clean(rating.group(1)).casefold()]
+            ratings = current.setdefault("attainment_rubric", {})
+            if field in ratings:
+                raise ValueError(f"Duplicate {rating.group(1)} rating for a question.")
+            ratings[field] = _clean(text[rating.end():])
+            collecting_points = False
             continue
         if current is not None and KEY_POINTS_PREFIX.match(text):
             current["key_points"].extend(
@@ -193,6 +216,27 @@ HEADER_ALIASES = {
 }
 
 
+RATING_HEADERS = {"met": "met", "partial": "partially met", "not_met": "not met"}
+
+
+def match_question_rubrics(rows: list[dict], prompts: dict[str, str]) -> dict:
+    """Match the entire upload before applying any rubric to the draft."""
+    by_text = {}
+    for qid, prompt in prompts.items():
+        by_text.setdefault(_question(prompt).casefold(), []).append(qid)
+    matched = {}
+    for row in rows:
+        if "attainment_rubric" not in row:
+            raise ValueError("Include Met, Partially Met, and Not Met descriptions for every uploaded question.")
+        question = row["question"]
+        ids = by_text.get(question.casefold(), [])
+        if len(ids) != 1:
+            reason = "appears more than once in the draft" if ids else "was not found in the draft"
+            raise ValueError(f'Question "{question}" {reason}. Copy its text from the review screen.')
+        matched[ids[0]] = row["attainment_rubric"]
+    return matched
+
+
 def _cell_text(value) -> str:
     if value is None:
         return ""
@@ -209,7 +253,7 @@ def _tabular_questions(
 ) -> list[dict]:
     iterator = iter(rows)
     header = None
-    for raw_row in iterator:
+    for header_number, raw_row in enumerate(iterator, 1):
         candidate = [_cell_text(value) for value in raw_row]
         if any(candidate):
             header = candidate
@@ -217,7 +261,15 @@ def _tabular_questions(
     if header is None:
         raise ValueError("The uploaded file is empty.")
 
+    headers = [_normalize_header(value) for value in header]
+    has_ratings = source_kind in {"Excel workbook", "Word document"} and any(h in headers for h in RATING_HEADERS.values())
     columns: dict[str, int] = {}
+    if has_ratings:
+        if any(headers.count(h) != 1 for h in RATING_HEADERS.values()) or sum(
+            h in HEADER_ALIASES["question"] for h in headers
+        ) != 1:
+            raise ValueError("Use one column each for Question, Met, Partially Met, and Not Met.")
+        columns.update({field: headers.index(label) for field, label in RATING_HEADERS.items()})
     for index, value in enumerate(header):
         normalized = _normalize_header(value)
         for field, aliases in HEADER_ALIASES.items():
@@ -230,7 +282,8 @@ def _tabular_questions(
         )
 
     questions: list[dict] = []
-    for row_number, raw_row in enumerate(iterator, start=2):
+    seen_prompts = set()
+    for row_number, raw_row in enumerate(iterator, start=header_number + 1):
         row = list(raw_row)
 
         def value(field: str) -> str:
@@ -240,9 +293,10 @@ def _tabular_questions(
         question = value("question")
         key_points = value("key_points")
         follow_up = value("follow_up")
-        if not question and not key_points and not follow_up:
+        ratings = {field: value(field) for field in RATING_HEADERS} if has_ratings else {}
+        if not any((question, key_points, follow_up, *ratings.values())):
             continue
-        if any(text.startswith("=") for text in (question, key_points, follow_up)):
+        if any(text.startswith("=") for text in (question, key_points, follow_up, *ratings.values())):
             raise ValueError(
                 f"Row {row_number} contains a formula. Convert question fields to plain text."
             )
@@ -259,6 +313,15 @@ def _tabular_questions(
                 source_kind,
             )
         )
+        if has_ratings:
+            prompt = questions[-1]["question"].casefold()
+            if len(prompt) < 5 or prompt in seen_prompts:
+                raise ValueError(f"Row {row_number} needs a unique question with at least five characters.")
+            for field, text in ratings.items():
+                if not text or len(text) > 500:
+                    raise ValueError(f"Row {row_number}: enter 1 to 500 characters for {RATING_HEADERS[field]}.")
+            seen_prompts.add(prompt)
+            questions[-1]["attainment_rubric"] = ratings
         if len(questions) > limit:
             raise ValueError(f"The file contains more than {limit} questions.")
     return _finalize_questions(questions, limit)
@@ -302,7 +365,10 @@ def parse_question_xlsx(data: bytes, filename: str, limit: int = 20) -> list[dic
         rows = worksheet.iter_rows(
             min_row=1, max_row=100, min_col=1, max_col=20, values_only=True
         )
-        return _tabular_questions(rows, filename, "Excel workbook", limit)
+        questions = _tabular_questions(rows, filename, "Excel workbook", limit)
+        if "attainment_rubric" in questions[0] and (worksheet.max_row or 0) > 100:
+            raise ValueError("Keep the question rubric on a worksheet of up to 100 rows, including blank rows.")
+        return questions
     finally:
         workbook.close()
 

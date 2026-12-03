@@ -55,8 +55,11 @@ class RecordingERDTests(unittest.TestCase):
         store.timing_event(s['id'],interaction,'question_end','2026-01-01T00:00:03+00:00')
         store.record_turn_and_update(s['id'],'Q1','What happens on failure?','Rollback',{'feedback':'Correct'},[],'move_on',1,0,True,
             recording={'path':'answer.webm','format':'audio/webm','start_time':'2026-01-01T00:00:04+00:00','end_time':'2026-01-01T00:00:06+00:00','interaction_id':interaction})
+        # Background lip-sync can finish after the answer has already been saved.
+        store.question_media(s['id'], 'followup.mp4', interaction_id=interaction)
         with connect(self.path) as c:
             row=c.execute('SELECT * FROM INTERACTION').fetchone()
+            self.assertEqual(row['ActualQuestionVid'], 'followup.mp4')
             essential=c.execute('SELECT * FROM QUEST_ESS WHERE QuestionID=?',(row['QuestionID'],)).fetchone()
             self.assertEqual(essential['BankID'],'exam')
             self.assertEqual(essential['QuestionText'],'Explain transactions')

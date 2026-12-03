@@ -1,0 +1,9 @@
+/* Adapt live portal tokens without overriding the settings dialog. */
+.portal-a11y-button{margin:.5rem 0 1rem;padding:.65rem 1rem;font-size:1rem;border-radius:.5rem;border:1px solid var(--line,#747b88);background:var(--panel,#fff);color:var(--text,#202635);cursor:pointer}
+html[data-a11y-color="colorblind"] body{--bg:#122236;--panel:#1c3046;--line:#71869b;--bright:#4298d5;--deep:#005a9c;--gold:#ffbd75;--text:#f5f8fc;--muted:#c3d3e4;--success:#83c6ff;--danger:#ffad66;--accent:#4298d5;background:var(--bg);color:var(--text)}
+html[data-a11y-color="colorblind"] :is(main,.sidebar,.card,.stage,.prompt-card){background:var(--panel);color:var(--text);border-color:var(--line)}
+html[data-a11y-color="colorblind"] :is(.muted,.sidebar-note){color:var(--muted)}
+html[data-a11y-color="colorblind"] :is(button,input,select,textarea):not(.a11y-dialog *){border-color:var(--line)}
+html:not([data-a11y-size="100"])[data-a11y-size] :is(main,.sidebar) :is(p,label,button,input,select,textarea,td,th,li,a){font-size:1rem!important;line-height:1.5;white-space:normal}
+html[data-a11y-size="150"] .app-shell,html[data-a11y-size="200"] .app-shell,html[data-a11y-size="150"] .shell,html[data-a11y-size="200"] .shell{grid-template-columns:minmax(0,1fr)}
+html[data-a11y-size="150"] .sidebar,html[data-a11y-size="200"] .sidebar{position:static;height:auto}

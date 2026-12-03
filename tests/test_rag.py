@@ -193,7 +193,7 @@ class CourseTests(unittest.TestCase):
                 session = engine.start_session()
                 call_count = [0]
 
-                def fake_evaluate(question, objectives, response, chunks):
+                def fake_evaluate(question, objectives, response, chunks, **kwargs):
                     call_count[0] += 1
                     status = "met" if call_count[0] > 1 else "not_met"
                     return Evaluation(
@@ -236,6 +236,27 @@ class CourseTests(unittest.TestCase):
                 ]
                 self.assertEqual(prompts[0], "What is ACID compliance in database transactions?")
                 self.assertEqual(prompts[1], "Can you name all four ACID properties?")
+            finally:
+                engine.close()
+
+    def test_expired_question_without_answer_moves_on_without_model_call(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = Settings(course_content_dir=COURSE_DIR, vector_db_path=root / "qdrant",
+                                session_db_path=root / "sessions.sqlite3", media_dir=root / "media",
+                                embed_model="fake", evaluation_model="fake", media_mode="none", max_follow_ups=3)
+            engine = AssessmentEngine(settings)
+            try:
+                engine.index._embed = fake_embeddings
+                engine.publish_course()
+                session = engine.start_session()
+                with patch.object(engine.evaluator, "evaluate") as evaluate:
+                    first = engine.submit_response(session["session_id"], "", timed_out=True)
+                    self.assertEqual(first["action"], "move_on")
+                    self.assertEqual(first["evaluation"]["criterion_results"][0]["status"], "insufficient_evidence")
+                    second = engine.submit_response(session["session_id"], "", timed_out=True)
+                    self.assertTrue(second["completed"])
+                    evaluate.assert_not_called()
             finally:
                 engine.close()
 
@@ -308,6 +329,9 @@ class CourseTests(unittest.TestCase):
                 output_path.write_bytes(b"generated media")
 
             with patch.object(generator, "_run", side_effect=fake_run):
+                audio = generator.generate("What is ACID compliance?", speech_only=True)
+                self.assertTrue(audio.endswith(".wav"))
+                self.assertEqual(len(commands), 1)
                 first = generator.generate("What is ACID compliance?")
                 second = generator.generate("What is ACID compliance?")
 
