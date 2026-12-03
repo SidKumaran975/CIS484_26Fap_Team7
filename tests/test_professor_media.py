@@ -326,11 +326,19 @@ class ProfessorMediaTests(unittest.TestCase):
             connection.execute(
                 "INSERT INTO exams(id,course_id,status) VALUES (?,?,'draft')", (exam_id, course["id"])
             )
-        assignment_csv = "username\nstudent\nroster.new\n"
-        response = faculty.post(
-            f"/api/exams/{exam_id}/assignments/csv",
-            files={"file": ("assignments.csv", assignment_csv, "text/csv")},
-        )
+        with patch.object(
+            self.portal, "parse_assignment_workbook", return_value=["student", "roster.new"]
+        ):
+            response = faculty.post(
+                f"/api/exams/{exam_id}/assignments/xlsx",
+                files={
+                    "file": (
+                        "assignments.xlsx",
+                        b"workbook fixture",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
+                },
+            )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["assigned_students"], 2)
 

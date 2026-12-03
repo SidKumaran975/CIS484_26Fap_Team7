@@ -62,7 +62,7 @@ from rag.media import MediaGenerator
 from rag.index import CourseIndex
 from rag.profiles import profile_paths, save_profile
 from rag.question_import import match_question_rubrics, parse_question_file
-from rag.rosters import parse_account_roster, parse_assignment_roster
+from rag.rosters import parse_account_roster, parse_assignment_workbook
 from rag.sessions import SessionStore
 from rag.exam_access import initialize_assignments, can_start_exam, assigned_students, assign_students, remove_assignment
 from rag.verification import initialize_verification, owned_session, verification_summary, review_verification
@@ -725,12 +725,12 @@ def student_account_roster_template():
     )
 
 
-@app.get("/api/templates/exam-assignment-roster.csv", dependencies=[Depends(require_faculty)])
+@app.get("/api/templates/exam-assignment-roster.xlsx", dependencies=[Depends(require_faculty)])
 def exam_assignment_roster_template():
     return FileResponse(
-        BASE_DIR / "test-rosters" / "exam-assignment-roster.csv",
-        media_type="text/csv",
-        filename="exam-assignment-roster.csv",
+        BASE_DIR / "test-rosters" / "exam-assignment-roster.xlsx",
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename="exam-assignment-roster.xlsx",
     )
 
 
@@ -969,17 +969,17 @@ def list_course_exams(course_id: str, user: dict = Depends(require_faculty)):
     return out
 
 
-@app.post("/api/exams/{exam_id}/assignments/csv")
+@app.post("/api/exams/{exam_id}/assignments/xlsx")
 async def upload_exam_assignments(
     exam_id: str,
     file: UploadFile = File(...),
     user: dict = Depends(require_faculty),
 ):
     """Add existing student accounts to an exam without removing prior assignments."""
-    if Path(file.filename or "").suffix.lower() != ".csv":
-        raise HTTPException(400, "Exam assignment roster must be a CSV file.")
+    if Path(file.filename or "").suffix.lower() != ".xlsx":
+        raise HTTPException(400, "Exam assignment roster must be an Excel .xlsx file.")
     try:
-        usernames = parse_assignment_roster(await file.read())
+        usernames = parse_assignment_workbook(await file.read())
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     try:

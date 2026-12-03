@@ -432,8 +432,8 @@ summary{cursor:pointer;color:var(--muted)}
           <p class="sub" id="studentRosterStatus" role="status" aria-live="polite">Required columns: username, name, password.</p>
           <div class="section">
             <h3>Exam Access</h3>
-            <p class="sub">Open the Exams tab and upload the username-only roster on the exam students should access.</p>
-            <a href="/api/templates/exam-assignment-roster.csv" download>Download matching exam assignment test roster</a>
+            <p class="sub">Open the Exams tab, choose Add students from Excel, and upload the username-only workbook.</p>
+            <a href="/api/templates/exam-assignment-roster.xlsx" download>Download matching Excel exam assignment template</a>
           </div>
         </div>
       </div>
@@ -588,7 +588,7 @@ summary{cursor:pointer;color:var(--muted)}
   </div>
 </div>
 
-<dialog id="examAccessDialog" class="card modal" aria-labelledby="examAccessTitle" style="max-height:85vh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--line)"><div class="modal-head"><h2 id="examAccessTitle">Manage Student Access</h2><button class="iconbtn" id="closeExamAccess" aria-label="Close">×</button></div><p class="muted">Only assigned students can start this published exam. Add existing student usernames, separated by commas or new lines.</p><form id="examAccessForm"><label for="examAccessNames">Student usernames</label><textarea class="input" id="examAccessNames" rows="3" required placeholder="student1, student2"></textarea><div class="controls"><button class="btn" id="assignStudentsBtn" type="submit">Assign students</button></div></form><p id="examAccessStatus" role="status" aria-live="polite"></p><h3>Assigned students</h3><div id="examAccessList"></div><p class="muted">Removing access prevents new attempts; existing attempts and reports are retained. Accounts must already exist.</p></dialog>
+<dialog id="examAccessDialog" class="card modal" aria-labelledby="examAccessTitle" style="max-height:85vh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--line)"><div class="modal-head"><h2 id="examAccessTitle">Manage Student Access</h2><button class="iconbtn" id="closeExamAccess" aria-label="Close">×</button></div><p class="muted">Only assigned students can start this published exam. Add existing student usernames, separated by commas or new lines.</p><p><a href="/api/templates/exam-assignment-roster.xlsx" download>Download Excel add-students template</a></p><form id="examAccessForm"><label for="examAccessNames">Student usernames</label><textarea class="input" id="examAccessNames" rows="3" required placeholder="student1, student2"></textarea><div class="controls"><button class="btn" id="assignStudentsBtn" type="submit">Assign students</button></div></form><p id="examAccessStatus" role="status" aria-live="polite"></p><h3>Assigned students</h3><div id="examAccessList"></div><p class="muted">Removing access prevents new attempts; existing attempts and reports are retained. Accounts must already exist.</p></dialog>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -671,7 +671,7 @@ const api = MOCK_MODE ? null : {
   indexStatus: cid => call(`/api/courses/${cid}/index`),
   indexCourse: cid => call(`/api/courses/${cid}/index`, { method: "POST" }),
   exams: cid => call(`/api/courses/${cid}/exams`),
-  assignExam: (eid, file) => { const fd = new FormData(); fd.append("file", file); return call(`/api/exams/${eid}/assignments/csv`, { method: "POST", body: fd }); },
+  assignExam: (eid, file) => { const fd = new FormData(); fd.append("file", file); return call(`/api/exams/${eid}/assignments/xlsx`, { method: "POST", body: fd }); },
   openExam: eid => call(`/api/exams/${eid}/edit`),
   generate: p => call("/api/exams/generate", json("POST", p)),
   importQuestions: (p, file) => { const fd = new FormData(); fd.append("course_id", p.course_id); fd.append("title", p.title); fd.append("seconds_per_question", p.seconds_per_question); fd.append("max_follow_ups", p.max_follow_ups); fd.append("file", file); return call("/api/exams/import", { method: "POST", body: fd }); },
@@ -1088,7 +1088,7 @@ async function renderCourseExams() {
       <h3>${esc(e.title)}</h3>
       <div class="course-meta"><span>${plural(e.question_count, "question")}</span><span>•</span><span>${Math.round(e.seconds_per_question / 60)} min per question</span><span>•</span><span>${e.assigned_students ? plural(e.assigned_students, "assigned student") : "No students assigned"}</span></div>
       <div class="course-footer">${e.status === "published" ? `<span class="badge green">Published</span>` : `<span class="badge purple">Draft</span>`}
-        <label class="btn secondary small">Add access roster<input type="file" accept=".csv,text/csv" data-assignment-input="${esc(e.exam_id)}" hidden></label>
+        <label class="btn secondary small">Add students from Excel<input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-assignment-input="${esc(e.exam_id)}" hidden></label>
         <button class="btn secondary small" data-action="exam-access" data-id="${esc(e.exam_id)}">Student Access</button><button class="btn secondary small" data-action="open-exam" data-id="${esc(e.exam_id)}">Open Exam →</button><button class="btn danger small" data-delete-exam="${esc(e.exam_id)}">Delete Exam</button></div>
     </div>`).join("")
     : `<div class="card empty" style="grid-column:1/-1"><strong>No exams for this course yet</strong><p>Generate questions from this course's documents.</p><button class="btn" data-action="new-exam-for-course">+ New Exam</button></div>`;
