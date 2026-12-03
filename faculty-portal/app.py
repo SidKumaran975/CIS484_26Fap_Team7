@@ -62,7 +62,7 @@ from rag.media import MediaGenerator
 from rag.index import CourseIndex
 from rag.profiles import profile_paths, save_profile
 from rag.question_import import match_question_rubrics, parse_question_file
-from rag.rosters import parse_account_roster, parse_assignment_workbook
+from rag.rosters import parse_assignment_workbook
 from rag.sessions import SessionStore
 from rag.exam_access import initialize_assignments, can_start_exam, assigned_students, assign_students, remove_assignment
 from rag.verification import initialize_verification, owned_session, verification_summary, review_verification
@@ -716,73 +716,64 @@ def delete_course(course_id: str, user: dict = Depends(require_faculty)):
     return {"ok": True, "deleted_exams": len(exam_ids)}
 
 
-@app.get("/api/templates/student-account-roster.csv", dependencies=[Depends(require_faculty)])
-def student_account_roster_template():
+@app.get("/api/templates/access-control-test-roster.xlsx", dependencies=[Depends(require_faculty)])
+def access_control_test_roster_template():
     return FileResponse(
-        BASE_DIR / "test-rosters" / "student-account-roster.csv",
-        media_type="text/csv",
-        filename="student-account-roster.csv",
-    )
-
-
-@app.get("/api/templates/exam-assignment-roster.xlsx", dependencies=[Depends(require_faculty)])
-def exam_assignment_roster_template():
-    return FileResponse(
-        BASE_DIR / "test-rosters" / "exam-assignment-roster.xlsx",
+        BASE_DIR / "test-rosters" / "access-control-test-roster.xlsx",
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        filename="exam-assignment-roster.xlsx",
+        filename="access-control-test-roster.xlsx",
     )
 
 
-@app.post("/api/courses/{course_id}/student-accounts")
-async def upload_student_accounts(
+def enrolled_course_students(connection, course_id: str) -> list[dict]:
+    return [dict(row) for row in connection.execute(
+        '''SELECT u.UserID AS student_id, u.UserName AS username, u.DisplayName AS display_name
+           FROM USER_COURSE uc JOIN "USER" u ON u.UserID=uc.UserID
+           WHERE uc.CourseID=? AND u.Role='student'
+           ORDER BY u.DisplayName COLLATE NOCASE, u.UserName''',
+        (course_id,),
+    )]
+
+
+@app.get("/api/courses/{course_id}/students")
+def list_course_students(course_id: str, user: dict = Depends(require_faculty)):
+    get_course(course_id, user)
+    with db() as connection:
+        return {"students": enrolled_course_students(connection, course_id)}
+
+
+@app.post("/api/courses/{course_id}/students/xlsx")
+async def upload_course_students(
     course_id: str,
     file: UploadFile = File(...),
     user: dict = Depends(require_faculty),
 ):
-    """Create missing student accounts and enroll every listed student in the course."""
+    """Enroll existing student accounts without creating or changing accounts."""
     get_course(course_id, user)
-    if Path(file.filename or "").suffix.lower() != ".csv":
-        raise HTTPException(400, "Student account roster must be a CSV file.")
+    if Path(file.filename or "").suffix.lower() != ".xlsx":
+        raise HTTPException(400, "Course roster must be an Excel .xlsx file.")
     try:
-        rows = parse_account_roster(await file.read())
+        usernames = parse_assignment_workbook(await file.read())
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-
-    for row in rows:
-        username = auth.normalize(row["username"])
-        if not username.replace(".", "").replace("_", "").replace("-", "").isalnum():
-            raise HTTPException(400, f"Invalid username: {row['username']}")
-        if len(row["password"]) < auth.MIN_PASSWORD:
-            raise HTTPException(400, f"Password for {username} must be at least {auth.MIN_PASSWORD} characters.")
-
-    usernames = [auth.normalize(row["username"]) for row in rows]
     placeholders = ",".join("?" for _ in usernames)
     with db() as connection:
-        existing = {row["UserName"]: dict(row) for row in connection.execute(
-            f'SELECT UserID,UserName,Role FROM "USER" WHERE UserName IN ({placeholders})', usernames
-        )}
-    wrong_roles = sorted(name for name, account in existing.items() if account["Role"] != "student")
-    if wrong_roles:
-        raise HTTPException(409, "Faculty usernames cannot be enrolled as students: " + ", ".join(wrong_roles))
-
-    created = 0
-    for row in rows:
-        username = auth.normalize(row["username"])
-        if username not in existing:
-            auth.create_user(username, row["name"], "student", row["password"])
-            created += 1
-
-    with db() as connection:
-        student_rows = connection.execute(
-            f'SELECT UserID,UserName FROM "USER" WHERE UserName IN ({placeholders})', usernames
-        ).fetchall()
+        student_rows = connection.execute(f'''SELECT UserID,UserName FROM "USER"
+            WHERE Role='student' AND UserName IN ({placeholders})''', usernames).fetchall()
+        found = {row["UserName"]: row["UserID"] for row in student_rows}
+        missing = [name for name in usernames if name not in found]
+        if missing:
+            raise HTTPException(400, "Student account not found: " + ", ".join(missing[:10]) +
+                                (" and others" if len(missing) > 10 else "") + ". No enrollments were changed.")
+        before = connection.execute(f'''SELECT COUNT(*) FROM USER_COURSE uc JOIN "USER" u ON u.UserID=uc.UserID
+            WHERE uc.CourseID=? AND u.UserName IN ({placeholders})''', [course_id, *usernames]).fetchone()[0]
         for student in student_rows:
             connection.execute(
                 "INSERT OR IGNORE INTO USER_COURSE(UserID,CourseID) VALUES(?,?)",
                 (student["UserID"], course_id),
             )
-    return {"listed": len(rows), "created": created, "preserved": len(rows) - created, "enrolled": len(rows)}
+        students = enrolled_course_students(connection, course_id)
+    return {"listed": len(usernames), "added": len(usernames) - before, "students": students}
 
 
 # ================= COURSE DOCUMENTS =================

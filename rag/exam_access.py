@@ -1,4 +1,4 @@
-"""Exam-specific access grants; no implicit enrollment or public exams."""
+"""Exam-specific access grants for enrolled students; no public exams."""
 from datetime import datetime, timezone
 
 
@@ -53,12 +53,15 @@ def assign_students(connection, exam_id, faculty_id, usernames):
         raise ValueError("Enter between 1 and 500 student usernames.")
     found = {}
     for name in names:
-        row = connection.execute('SELECT UserID FROM "USER" WHERE UserName=? AND Role=\'student\'', (name,)).fetchone()
+        row = connection.execute('''SELECT u.UserID FROM "USER" u
+            JOIN USER_COURSE uc ON uc.UserID=u.UserID
+            JOIN EXAM e ON e.CourseID=uc.CourseID
+            WHERE u.UserName=? AND u.Role='student' AND e.ExamID=?''', (name, exam_id)).fetchone()
         if row:
             found[name] = row[0]
     missing = [name for name in names if name not in found]
     if missing:
-        raise ValueError("Student account not found: " + ", ".join(missing[:10]) +
+        raise ValueError("Student is not enrolled in this exam's course: " + ", ".join(missing[:10]) +
                          (" and others" if len(missing)>10 else "") + ". No assignments were changed.")
     now = datetime.now(timezone.utc).isoformat()
     connection.executemany("""

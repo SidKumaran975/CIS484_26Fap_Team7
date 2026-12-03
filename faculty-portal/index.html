@@ -433,15 +433,15 @@ summary{cursor:pointer;color:var(--muted)}
 
       <div id="tab-students" class="hidden">
         <div class="card panel">
-          <div class="section-head"><div><h2>Student Accounts</h2><p>Create missing student logins and enroll the listed students in this course. Existing accounts and passwords are kept unchanged.</p></div></div>
-          <p><a href="/api/templates/student-account-roster.csv" download>Download account creation test roster</a></p>
-          <label class="btn secondary" for="studentAccountFile">Upload account roster CSV</label>
-          <input id="studentAccountFile" type="file" accept=".csv,text/csv" hidden>
-          <p class="sub" id="studentRosterStatus" role="status" aria-live="polite">Required columns: username, name, password.</p>
+          <div class="section-head"><div><h2>Course Access</h2><p>Enroll existing student accounts in this course. Faculty cannot create or change student accounts here.</p></div></div>
+          <p><a href="/api/templates/access-control-test-roster.xlsx" download>Download sample access-control roster and test credentials</a></p>
+          <label class="btn secondary" for="courseRosterFile">Import Course Roster</label>
+          <input id="courseRosterFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+          <p class="sub" id="courseRosterStatus" role="status" aria-live="polite">The Roster sheet requires one column: username.</p>
+          <div id="courseStudentList" style="margin-top:14px"></div>
           <div class="section">
             <h3>Exam Access</h3>
-            <p class="sub">Open the Exams tab, choose Import Roster, and upload the username-only Excel workbook.</p>
-            <a href="/api/templates/exam-assignment-roster.xlsx" download>Download matching Excel exam assignment template</a>
+            <p class="sub">Open the Exams tab and choose Import Roster. The same workbook can be used for course and exam access.</p>
           </div>
         </div>
       </div>
@@ -596,7 +596,7 @@ summary{cursor:pointer;color:var(--muted)}
   </div>
 </div>
 
-<dialog id="examAccessDialog" class="card modal" aria-labelledby="examAccessTitle" style="max-height:85vh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--line)"><div class="modal-head"><h2 id="examAccessTitle">Manage Student Access</h2><button class="iconbtn" id="closeExamAccess" aria-label="Close">×</button></div><p class="muted">Only assigned students can start this published exam. Add existing student usernames, separated by commas or new lines.</p><p><a href="/api/templates/exam-assignment-roster.xlsx" download>Download Excel add-students template</a></p><form id="examAccessForm"><label for="examAccessNames">Student usernames</label><textarea class="input" id="examAccessNames" rows="3" required placeholder="student1, student2"></textarea><div class="controls"><button class="btn" id="assignStudentsBtn" type="submit">Assign students</button></div></form><p id="examAccessStatus" role="status" aria-live="polite"></p><h3>Assigned students</h3><div id="examAccessList"></div><p class="muted">Removing access prevents new attempts; existing attempts and reports are retained. Accounts must already exist.</p></dialog>
+<dialog id="examAccessDialog" class="card modal" aria-labelledby="examAccessTitle" style="max-height:85vh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--line)"><div class="modal-head"><h2 id="examAccessTitle">Manage Student Access</h2><button class="iconbtn" id="closeExamAccess" aria-label="Close">×</button></div><p class="muted">Only assigned students can start this published exam. Add existing student usernames, separated by commas or new lines.</p><p><a href="/api/templates/access-control-test-roster.xlsx" download>Download sample roster and test credentials</a></p><form id="examAccessForm"><label for="examAccessNames">Student usernames</label><textarea class="input" id="examAccessNames" rows="3" required placeholder="student1, student2"></textarea><div class="controls"><button class="btn" id="assignStudentsBtn" type="submit">Assign students</button></div></form><p id="examAccessStatus" role="status" aria-live="polite"></p><h3>Assigned students</h3><div id="examAccessList"></div><p class="muted">Removing access prevents new attempts; existing attempts and reports are retained. Accounts must already exist.</p></dialog>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -672,7 +672,8 @@ const api = MOCK_MODE ? null : {
   createCourse: b => call("/api/courses", json("POST", b)),
   updateCourse: (id, b) => call(`/api/courses/${id}`, json("PUT", b)),
   deleteCourse: id => call(`/api/courses/${id}`, { method: "DELETE" }),
-  uploadStudentAccounts: (cid, file) => { const fd = new FormData(); fd.append("file", file); return call(`/api/courses/${cid}/student-accounts`, { method: "POST", body: fd }); },
+  courseStudents: cid => call(`/api/courses/${cid}/students`),
+  enrollCourseStudents: (cid, file) => { const fd = new FormData(); fd.append("file", file); return call(`/api/courses/${cid}/students/xlsx`, { method: "POST", body: fd }); },
   materials: cid => call(`/api/courses/${cid}/materials`),
   upload: (cid, file) => { const fd = new FormData(); fd.append("file", file); fd.append("relative_path", file.webkitRelativePath || file.name); return call(`/api/courses/${cid}/materials`, { method: "POST", body: fd }); },
   deleteMaterial: (cid, mid) => call(`/api/courses/${cid}/materials/${mid}`, { method: "DELETE" }),
@@ -758,7 +759,8 @@ const mockApi = (() => {
     updateCourse: async (id, b) => { await sleep(200); Object.assign(course(id), { code: b.code.toUpperCase(), name: b.name, term: b.term }); return course(id); },
     deleteCourse: async id => { await sleep(250); db.courses = db.courses.filter(c => c.id !== id);
       db.materials = db.materials.filter(m => m.course_id !== id); db.exams = db.exams.filter(e => e.course_id !== id); return { ok: true }; },
-    uploadStudentAccounts: async () => { throw new Error("Roster upload is available when connected to the faculty server."); },
+    courseStudents: async () => ({ students: [] }),
+    enrollCourseStudents: async () => { throw new Error("Roster upload is available when connected to the faculty server."); },
     materials: async cid => { await sleep(120); return db.materials.filter(m => m.course_id === cid); },
     upload: async (cid, file) => { await sleep(700 + Math.random() * 900); course(cid);
       const m = { material_id: "mat_" + hex(), course_id: cid, filename: file.name, size: file.size, chunks: Math.max(1, Math.ceil(file.size / 6000)), uploaded_at: now() };
@@ -973,7 +975,7 @@ async function openCourse(id) {
   $("docsHint").textContent = `Checking the ${c.code} semantic index…`;
   $("courseDropLabel").textContent = `Upload documents to ${c.code}`;
   courseTab("documents"); show("course");
-  await Promise.all([renderCourseDocs(), renderCourseExams(), renderIndexStatus(id)]);
+  await Promise.all([renderCourseDocs(), renderCourseExams(), renderCourseStudents(), renderIndexStatus(id)]);
 }
 async function renderIndexStatus(cid) {
   try {
@@ -989,6 +991,7 @@ function courseTab(tab) {
   $("tab-documents").classList.toggle("hidden", tab !== "documents");
   $("tab-exams").classList.toggle("hidden", tab !== "exams");
   $("tab-students").classList.toggle("hidden", tab !== "students");
+  if (tab === "students") renderCourseStudents();
 }
 document.querySelectorAll("[data-tab]").forEach(t => t.onclick = () => courseTab(t.dataset.tab));
 
@@ -1169,14 +1172,23 @@ $("examAccessForm").onsubmit=async event=>{
   finally{if(accessExamId===id)$("assignStudentsBtn").disabled=false}
 };
 
-$("studentAccountFile").onchange = async () => {
-  const input = $("studentAccountFile"), file = input.files[0]; input.value = "";
+function showCourseStudents(students = []) {
+  $("courseStudentList").innerHTML = students.length ? students.map(student => `<div class="doc-row"><div class="grow"><strong>${esc(student.display_name || student.username)}</strong><div class="sub">${esc(student.username)}</div></div><span class="badge green">Enrolled</span></div>`).join("") : `<div class="doc-list-empty">No students enrolled in this course yet.</div>`;
+}
+async function renderCourseStudents() {
+  const cid = state.courseId; if (!cid) return;
+  try { const result = await API.courseStudents(cid); if (cid === state.courseId) showCourseStudents(result.students); }
+  catch (err) { if (cid === state.courseId) $("courseRosterStatus").textContent = err.message; }
+}
+$("courseRosterFile").onchange = async () => {
+  const input = $("courseRosterFile"), file = input.files[0]; input.value = "";
   if (!file || !state.courseId) return;
-  const status = $("studentRosterStatus"); status.textContent = "Uploading roster…";
+  const status = $("courseRosterStatus"); status.textContent = "Importing roster…";
   try {
-    const result = await API.uploadStudentAccounts(state.courseId, file);
-    status.textContent = `${result.created} accounts created; ${result.preserved} existing accounts preserved; ${result.enrolled} students enrolled.`;
-    toast("Student account roster processed");
+    const result = await API.enrollCourseStudents(state.courseId, file);
+    status.textContent = `${result.added} students added; ${result.students.length} students now enrolled.`;
+    showCourseStudents(result.students);
+    toast("Course access updated");
   } catch (err) { status.textContent = err.message; }
 };
 

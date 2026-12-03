@@ -62,6 +62,9 @@ class StudentTimeboxTests(unittest.TestCase):
             self.assertFalse(can_start_exam(c,"exam_a",2))
             with self.assertRaises(PermissionError):
                 assign_students(c,"exam_a",2,["student"])
+            with self.assertRaisesRegex(ValueError, "not enrolled"):
+                assign_students(c,"exam_a",1,["student"])
+            c.execute("INSERT INTO USER_COURSE(UserID,CourseID) VALUES(?,?)", (2, "crs_304"))
             assign_students(c,"exam_a",1,["student"])
             assign_students(c,"exam_c",1,["student"])
             self.assertTrue(can_start_exam(c,"exam_a",2))

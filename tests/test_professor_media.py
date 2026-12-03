@@ -171,6 +171,7 @@ class ProfessorMediaTests(unittest.TestCase):
         faculty, student = self.client("prof_a"), self.client("student")
         eid = "exam_123456abcd"
         payload = self.seed_exam(faculty, eid)
+        self.enroll_student(payload["course_id"])
         path = f"/api/exams/{eid}"
         headers = b"metric,met,partially_met,not_met\n"
         def upload(client, body):
@@ -206,6 +207,7 @@ class ProfessorMediaTests(unittest.TestCase):
 
         faculty = self.client("prof_a")
         config = self.seed_exam(faculty, "exam_234567abcd")
+        self.enroll_student(config["course_id"])
         template = faculty.get("/api/templates/question-rubric.xlsx")
         self.assertEqual(template.status_code, 200)
         response = faculty.post("/api/exams/import", data={"course_id": config["course_id"]},
@@ -284,6 +286,16 @@ class ProfessorMediaTests(unittest.TestCase):
         return {"course_id": cid, "title": "Test", "num_questions": 1,
                 "questions": [{"id": "q1", "question": "Explain TCP", "key_points": ["Reliable"]}]}
 
+    def enroll_student(self, course_id, username="student"):
+        with self.portal.db() as connection:
+            student_id = connection.execute(
+                'SELECT UserID FROM "USER" WHERE UserName=?', (username,)
+            ).fetchone()[0]
+            connection.execute(
+                "INSERT OR IGNORE INTO USER_COURSE(UserID,CourseID) VALUES(?,?)",
+                (student_id, course_id),
+            )
+
     def test_access_validation_and_private_previews(self):
         self.assertEqual(TestClient(self.portal.app).get("/api/profile/media").status_code, 401)
         student = self.client("student")
@@ -298,22 +310,36 @@ class ProfessorMediaTests(unittest.TestCase):
         self.assertEqual(student.get("/api/profile/media/voice").status_code, 403)
         self.assertEqual(a.get("/api/profile/media/voice").content, voice())
 
-    def test_faculty_roster_upload_preserves_accounts_and_assigns_exam_access(self):
+    def test_faculty_enrolls_existing_accounts_then_assigns_exam_access(self):
         faculty = self.client("prof_a")
         course = faculty.post("/api/courses", json={"code": "ROSTER", "name": "Roster Test"}).json()
-        account_csv = (
-            "username,name,password\n"
-            "student,Changed Name,changed-password\n"
-            "roster.new,New Student,roster-password\n"
-        )
-        response = faculty.post(
-            f"/api/courses/{course['id']}/student-accounts",
-            files={"file": ("accounts.csv", account_csv, "text/csv")},
-        )
+        self.portal.auth.create_user("roster.new", "Roster New", "student", "roster-password")
+        with patch.object(
+            self.portal, "parse_assignment_workbook", return_value=["student", "missing.student"]
+        ):
+            rejected = faculty.post(
+                f"/api/courses/{course['id']}/students/xlsx",
+                files={"file": ("roster.xlsx", b"fixture", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+            )
+        self.assertEqual(rejected.status_code, 400, rejected.text)
+        self.assertEqual(faculty.get(f"/api/courses/{course['id']}/students").json()["students"], [])
+        with patch.object(
+            self.portal, "parse_assignment_workbook", return_value=["student", "roster.new"]
+        ):
+            response = faculty.post(
+                f"/api/courses/{course['id']}/students/xlsx",
+                files={
+                    "file": (
+                        "roster.xlsx",
+                        b"workbook fixture",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
+                },
+            )
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["created"], 1)
-        self.assertEqual(response.json()["preserved"], 1)
-        # The supplied replacement password must not overwrite an existing account.
+        self.assertEqual(response.json()["added"], 2)
+        self.assertEqual(len(response.json()["students"]), 2)
+        # Course enrollment never changes an existing account or password.
         self.assertEqual(
             TestClient(self.portal.app).post(
                 "/api/login", json={"username": "student", "password": "test-password-123"}
@@ -326,6 +352,10 @@ class ProfessorMediaTests(unittest.TestCase):
             connection.execute(
                 "INSERT INTO exams(id,course_id,status) VALUES (?,?,'draft')", (exam_id, course["id"])
             )
+            student_id = connection.execute(
+                'SELECT UserID FROM "USER" WHERE UserName=?', ("student",)
+            ).fetchone()[0]
+            self.assertFalse(self.portal.can_start_exam(connection, exam_id, student_id))
         with patch.object(
             self.portal, "parse_assignment_workbook", return_value=["student", "roster.new"]
         ):
@@ -587,6 +617,7 @@ class ProfessorMediaTests(unittest.TestCase):
         faculty = self.client('prof_a')
         eid = 'exam_4444444444'
         payload = self.seed_exam(faculty,eid)
+        self.enroll_student(payload['course_id'])
         self.assertEqual(faculty.post(f'/api/exams/{eid}/publish',json=payload).status_code,200)
         published = faculty.get(f'/api/exams/{eid}').json()
         (self.portal.EXAMS_DIR/f'{eid}.json').unlink()
