@@ -440,7 +440,7 @@ summary{cursor:pointer;color:var(--muted)}
           <p class="sub" id="studentRosterStatus" role="status" aria-live="polite">Required columns: username, name, password.</p>
           <div class="section">
             <h3>Exam Access</h3>
-            <p class="sub">Open the Exams tab, choose Add students from Excel, and upload the username-only workbook.</p>
+            <p class="sub">Open the Exams tab, choose Import Roster, and upload the username-only Excel workbook.</p>
             <a href="/api/templates/exam-assignment-roster.xlsx" download>Download matching Excel exam assignment template</a>
           </div>
         </div>
@@ -1100,7 +1100,7 @@ async function renderCourseExams() {
         <div class="exam-card-actions">
           <button class="btn small exam-edit-btn" data-action="open-exam" data-id="${esc(e.exam_id)}">Edit Exam</button>
           <button class="btn secondary small" data-action="exam-access" data-id="${esc(e.exam_id)}">Student Access</button>
-          <label class="btn secondary small">Add students from Excel<input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-assignment-input="${esc(e.exam_id)}" hidden></label>
+          <label class="btn secondary small" title="Add students from an Excel roster" aria-label="Add students from an Excel roster">Import Roster<input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-assignment-input="${esc(e.exam_id)}" hidden></label>
           <button class="btn danger small" data-delete-exam="${esc(e.exam_id)}">Delete Exam</button>
         </div>
       </div>

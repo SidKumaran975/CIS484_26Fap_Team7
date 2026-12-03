@@ -15,7 +15,7 @@ The included passwords are test credentials only. Do not reuse them for real stu
 4. Download or upload `student-account-roster.csv` under **Student Accounts**.
 5. Confirm the result reports five created accounts. Upload the same file again and confirm it reports zero created and five preserved. Existing passwords must remain unchanged.
 6. Open the course's **Exams** tab. Create and publish an exam if needed.
-7. On that exam card, choose **Add students from Excel**. Download the Excel template there if needed, then upload `exam-assignment-roster.xlsx`.
+7. On that exam card, choose **Import Roster**. Download the Excel template there if needed, then upload `exam-assignment-roster.xlsx`.
 8. Confirm the exam card reports five assigned students. Uploading the same file again should add zero and keep five assigned.
 
 ## Test as students
