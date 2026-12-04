@@ -521,20 +521,6 @@ summary{cursor:pointer;color:var(--muted)}
               <div><h2><span class="stepchip">4</span>Review Questions</h2><p>Nothing reaches students until every question is approved and you publish. Edit anything.</p><p class="step-missing" id="missing-4" role="status"></p></div>
               <span class="badge purple" id="approvedCount"></span>
             </div>
-            <div class="section">
-              <label for="csvQuestionRubric">Question criteria (CSV)</label><input id="csvQuestionRubric" type="file" accept=".csv"><a download="question-criteria.csv" href="data:text/csv;charset=utf-8,Question%20Number%2CCriterion%2CMet%2CPartial%2CAccepted%20Variations%0A">Download CSV template</a><p class="sub">One row per criterion; question numbers match the current draft.</p>
-               <label for="questionRubricFile">Question rubrics (Word or Excel)</label>
-              <p class="sub">Use one row per question. Copy its text from this draft and describe what earns Met, Partially Met, and Not Met. Save the draft or publish after reviewing the matches.</p>
-              <a href="/api/templates/question-rubric.xlsx" download>Download Excel template</a> · <a href="/api/templates/question-rubric.docx" download>Download Word template</a>
-              <input id="questionRubricFile" type="file" accept=".xlsx,.docx">
-            </div>
-            <div class="section">
-              <label for="metricFile">Exam-wide attainment metrics (CSV)</label>
-              <p class="sub">Upload one CSV row per metric. Each metric applies to every question alongside its key points. Publishing activates the uploaded rubric.</p>
-              <a id="metricTemplate" download="attainment-metrics.csv">Download example CSV</a>
-              <input id="metricFile" type="file" accept=".csv,text/csv">
-              <div id="metricPreview" aria-live="polite"></div>
-            </div>
             <div id="questions"></div>
             <div class="review-foot">
               <button class="btn secondary" id="approveAllBtn">Approve All</button>
@@ -1231,73 +1217,7 @@ function settings() {
   };
 }
 
-$("metricTemplate").href = "data:text/csv;charset=utf-8," + encodeURIComponent(
-  "metric,met,partially_met,not_met\r\nJustification,Connects the conclusion to relevant evidence,Names evidence but does not explain the connection,Gives no relevant justification\r\n"
-);
-function showMetrics(metrics = []) {
-  $("metricFile").value = "";
-  $("metricPreview").innerHTML = metrics.map(m => `<details><summary>${esc(m.metric)}</summary>
-    <div>Met: ${esc(m.met)}</div><div>Partially met: ${esc(m.partially_met)}</div>
-    <div>Not met: ${esc(m.not_met)}</div></details>`).join("");
-}
-$("csvQuestionRubric").onchange = async event => {
-  const input=event.target, file=input.files[0], examId=state.b.examId;
-  if(!file||!examId)return;
-  const questions=state.b.questions.slice(); setBusy(true);
-  try {const data=new FormData();data.append("file",file);data.append("question_count",questions.length);
-    const result=await call(`/api/exams/${encodeURIComponent(examId)}/rubric/preview`,{method:"POST",body:data});
-    if(state.b.examId!==examId||questions.length!==state.b.questions.length||questions.some((q,i)=>q!==state.b.questions[i]))throw new Error("Draft changed; upload again.");
-    for(const [n,criteria] of Object.entries(result.criteria_by_question)){const q=questions[Number(n)-1];q.rubric=criteria;q.approved=false;}
-    renderQuestions();showStatus("success","CSV criteria attached. Review and approve before publishing.");
-  }catch(err){showStatus("error",esc(err.message));}finally{input.value="";setBusy(false);}
-};
-$("questionRubricFile").onchange = async event => {
-  const input = event.target, file = input.files[0], examId = state.b.examId;
-  if (!file || !examId) return;
-  if (MOCK_MODE) return showStatus("error", "Connect to the faculty server to upload question rubrics.");
-  setBusy(true);
-  try {
-    const data = new FormData();
-    const prompts = Object.fromEntries(state.b.questions.map(q => [q.id, q.question]));
-    data.append("file", file);
-    data.append("prompts", JSON.stringify(prompts));
-    const result = await call(`/api/exams/${encodeURIComponent(examId)}/question-rubrics/preview`, {method:"POST", body:data});
-    if (state.b.examId !== examId) return;
-    const ids = Object.keys(result.rubrics);
-    if (!ids.every(id => state.b.questions.some(q => q.id === id && q.question === prompts[id]))) {
-      throw new Error("A matched question changed during the upload. Upload the rubric file again.");
-    }
-    for (const q of state.b.questions) {
-      if (Object.hasOwn(result.rubrics, q.id)) {
-        q.attainment_rubric = result.rubrics[q.id];
-        q.approved = false;
-      }
-    }
-    renderQuestions();
-    showStatus("success", `Matched ${plural(ids.length, "question")}. Review the criteria, then save the draft or publish.`);
-  } catch (e) { if (state.b.examId === examId) showStatus("error", esc(e.message)); }
-  finally { input.value = ""; setBusy(false); }
-};
-
-$("metricFile").onchange = async () => {
-  const file = $("metricFile").files[0], examId = state.b.examId;
-  if (!file || !examId) return;
-  if (MOCK_MODE) return showStatus("error", "Connect to the faculty server to upload attainment metrics.");
-  setBusy(true);
-  try {
-    const data = new FormData();
-    data.append("file", file);
-    const result = await call(`/api/exams/${encodeURIComponent(examId)}/attainment-metrics`, {method:"POST", body:data});
-    if (state.b.examId === examId) {
-      showMetrics(result.attainment_metrics);
-      showStatus("success", "Rubric saved to this draft. Publish to use it for grading.");
-    }
-  } catch (e) { if (state.b.examId === examId) showStatus("error", esc(e.message)); }
-  finally { $("metricFile").value = ""; setBusy(false); }
-};
-
 function resetBuilderState() {
-  showMetrics();
   state.b = { examId: null, status: null, questions: [], materials: [], courseId: null };
   $("questions").innerHTML = ""; $("step-4").classList.add("hidden"); hideStatus();
 }
@@ -1317,7 +1237,6 @@ async function openExam(examId) {
   try {
     const e = await API.openExam(examId), s = e.settings || {};
     resetBuilderState();
-    showMetrics(e.attainment_metrics);
     state.b.examId = e.exam_id; state.b.status = e.status; state.b.courseId = e.course_id;
     fillCourseSelect(e.course_id); $("courseSel").value = e.course_id;
     $("title").value = s.title || ""; $("numQ").value = s.num_questions || e.questions.length || 5;
@@ -1387,9 +1306,6 @@ function updateBuilderChrome() {
   });
   const canPublish = qs.length > 0 && approved === qs.length && !state.busy;
   $("publishBtn").disabled = $("publishTopBtn").disabled = !canPublish;
-  $("csvQuestionRubric").disabled = !state.b.examId || state.busy;
-  $("questionRubricFile").disabled = !state.b.examId || state.busy;
-  $("metricFile").disabled = !state.b.examId || state.busy;
   $("saveDraftBtn").disabled = !state.b.examId || state.busy;
   $("examAccessBtn").disabled = !state.b.examId || state.busy;
   $("generateBtn").disabled = state.busy;
@@ -1418,7 +1334,6 @@ $("generateBtn").onclick = async () => {
   showStatus("info", `<span class="spinner"></span>Llama 3 is writing ${plural(s.num_questions, "question")} from ${plural(s.material_ids.length, "document")}. On a CPU-only server this can take several minutes. Keep this tab open.`);
   try {
     const res = await API.generate(s);
-    showMetrics();
     state.b.examId = res.exam_id; state.b.status = "draft"; state.b.courseId = s.course_id;
     state.b.questions = res.questions.map(q => ({ ...q, approved: false }));
     $("step-4").classList.remove("hidden"); renderQuestions();
@@ -1446,7 +1361,6 @@ $("questionFile").onchange = async () => {
   showStatus("info", '<span class="spinner"></span>Reading premade questions from the uploaded file…');
   try {
     const res = await API.importQuestions(s, file);
-    showMetrics();
     state.b.examId = res.exam_id; state.b.status = "draft"; state.b.courseId = s.course_id;
     state.b.questions = res.questions.map(q => ({ ...q, approved: false }));
     $("title").value = res.title; $("numQ").value = res.question_count;

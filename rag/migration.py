@@ -55,7 +55,7 @@ def migrate(sources: list[Path], destination: Path, backup_dir: Path, *, apply=F
             with closing(_readonly(source)) as reader, closing(sqlite3.connect(snapshot)) as backup:
                 reader.backup(backup)
             snapshots.append(snapshot)
-        initialize_database(staged)
+        initialize_database(staged, target_version=6)
         readers = [_readonly(p) for p in snapshots]
         try:
             for reader in readers:
@@ -148,6 +148,7 @@ def migrate(sources: list[Path], destination: Path, backup_dir: Path, *, apply=F
         finally:
             for reader in readers:
                 reader.close()
+        initialize_database(staged)
         with closing(sqlite3.connect(staged)) as c:
             c.execute('PRAGMA wal_checkpoint(TRUNCATE)')
             c.execute('PRAGMA journal_mode=DELETE')

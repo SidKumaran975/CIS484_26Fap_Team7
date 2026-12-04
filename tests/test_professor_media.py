@@ -165,42 +165,6 @@ class ProfessorMediaTests(unittest.TestCase):
         self.assertEqual(faculty.post(f"/api/exams/{eid}/publish", json=payload).status_code, 503)
         self.assertEqual(faculty.get(f"/api/exams/{eid}").json(), saved)
 
-    def test_attainment_upload_publication_and_report(self):
-        from rag.faculty import assessment_from_exam
-        from rag.report import build_attainment_report
-        faculty, student = self.client("prof_a"), self.client("student")
-        eid = "exam_123456abcd"
-        payload = self.seed_exam(faculty, eid)
-        self.enroll_student(payload["course_id"])
-        path = f"/api/exams/{eid}"
-        headers = b"metric,met,partially_met,not_met\n"
-        def upload(client, body):
-            return client.post(path + "/attainment-metrics", files={"file": ("rubric.csv", headers + body, "text/csv")})
-
-        row = b'Justification,"Explains why, using evidence",Names evidence only,No explanation\n'
-        self.assertEqual(upload(student, row).status_code, 403)
-        self.assertEqual(upload(self.client("prof_b"), row).status_code, 404)
-        original = upload(faculty, row).json()["attainment_metrics"]
-        self.assertEqual(upload(faculty, b"Missing criteria,,,").status_code, 400)
-        self.assertEqual(faculty.get(path + "/edit").json()["attainment_metrics"], original)
-        self.assertEqual(faculty.post(path + "/publish", json=payload).status_code, 200)
-        published = faculty.get(path).json()
-        self.assertEqual(faculty.post(path + "/assignments", json={"usernames":["student"]}).status_code, 200)
-        self.assertNotIn("attainment_metrics", student.get(path).json())
-        rubric = assessment_from_exam(published).questions[0].rubric
-        self.assertEqual(rubric[-1].rating_descriptions["met"], "Explains why, using evidence")
-        self.assertEqual(rubric[-1].id, "q1_M1_1")
-        upload(faculty, b"Clarity,Clear,Somewhat clear,Unclear")
-        self.assertEqual(faculty.get(path).json()["attainment_metrics"], original)
-        with self.portal.db() as c:
-            self.assertEqual(c.execute("SELECT count(*) FROM EXAM_ATTAINMENT_METRIC WHERE ExamID=?", (eid,)).fetchone()[0], 2)
-        saved = {"attainment_metrics": [{"criterion_id": rubric[-1].id, "text": rubric[-1].description,
-                                        "rating_descriptions": rubric[-1].rating_descriptions}],
-                 "criterion_results": [{"criterion_id": rubric[-1].id, "status": "partial"}]}
-        report = build_attainment_report(published, {}, [{"question_id": "q1", "turn_number": 1, "evaluation_json": saved}])
-        point = report["questions"][0]["attainment"]["key_points"][-1]
-        self.assertEqual((point["text"], point["status"]), ("Justification", "partial"))
-
     def test_excel_question_rubrics_follow_the_matching_question(self):
         from rag.faculty import assessment_from_exam
         from rag.report import build_attainment_report
@@ -701,7 +665,7 @@ class ProfessorMediaTests(unittest.TestCase):
         sessions = response.json()["sessions"]
         self.assertEqual(len(sessions), 1)
         self.assertEqual(sessions[0]["exam_id"], exam_a)
-        self.assertEqual(sessions[0]["student_name"], "Test Student")
+        self.assertEqual(sessions[0]["student_name"], "student")
         self.assertEqual(
             sessions[0]["messages"][1]["text"],
             "TCP provides reliable delivery.",

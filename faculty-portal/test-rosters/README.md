@@ -26,7 +26,7 @@ The included passwords are test credentials only. Do not reuse them for real stu
 
 1. Sign out of the faculty account.
 2. Sign in as `oral.student01` with password `Capstone!A01`.
-3. Confirm the assigned published exam is listed. Complete identity verification only when you are ready to start the exam; taking the photos alone does not create an exam attempt.
+3. Confirm the assigned published exam is listed. Select Begin assessment when you are ready to start the exam.
 4. Sign out and use a student account that is not assigned to the exam.
 5. Confirm the restricted exam is not listed. A direct request to start that exam must return HTTP 404 without revealing whether the exam exists.
 

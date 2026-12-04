@@ -131,12 +131,6 @@ def assessment_from_exam(exam: dict) -> AssessmentDefinition:
             metric = question_rating_metric(question_id, ratings)
             rubric.append(RubricCriterion(id=metric["criterion_id"], description=metric["text"],
                                           rating_descriptions=ratings, scope="question"))
-        for metric in exam.get("attainment_metrics", []):
-            rubric.append(RubricCriterion(
-                id=f"{question_id}_{metric['id']}",
-                description=metric["metric"],
-                rating_descriptions={"met": metric["met"], "partial": metric["partially_met"], "not_met": metric["not_met"]},
-            ))
         questions.append(
             Question(
                 id=question_id,

@@ -109,11 +109,10 @@ def sessions_for_exam(connection: sqlite3.Connection, user_id: int, exam_id: str
     rows = connection.execute(
         """
         SELECT s.SessionID, s.SessionStatus, s.StartTime, s.EndTime,
-               coalesce(s.StudentID, s.UserID, s.LegacyStudentID) AS student_id,
-               s.StudentUserName, s.StudentName,
+               s.StudentID AS student_id,
                u.FirstName, u.LastName, u.DisplayName, u.UserName
           FROM "SESSION" s
-          LEFT JOIN "USER" u ON u.UserID = coalesce(s.StudentID, s.UserID)
+          LEFT JOIN "USER" u ON u.UserID = s.StudentID
          WHERE s.ExamID = ?
          ORDER BY s.StartTime DESC
         """,
@@ -122,14 +121,14 @@ def sessions_for_exam(connection: sqlite3.Connection, user_id: int, exam_id: str
     sessions = []
     for row in rows:
         full_name = " ".join(part for part in (row["FirstName"], row["LastName"]) if part)
-        name = full_name or row["StudentName"] or row["DisplayName"] or "Unknown student"
+        name = full_name or row["DisplayName"] or "Unknown student"
         status = row["SessionStatus"] or ""
         sessions.append(
             {
                 "session_id": row["SessionID"],
                 "student_name": name,
                 "student_id": row["student_id"],
-                "student_username": row["StudentUserName"] or row["UserName"] or "",
+                "student_username": row["UserName"] or "",
                 "status": status,
                 "status_label": SESSION_STATUS_LABELS.get(status, status.title() or "Unknown"),
                 "start_time": row["StartTime"],

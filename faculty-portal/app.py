@@ -42,7 +42,7 @@ from typing import Optional
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 import auth
@@ -54,7 +54,6 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from rag.analytics import AnalyticsStore, record_ollama_call
-from rag.attainment_metrics import CREATE_METRICS, MAX_BYTES, append_metrics, latest_metrics, parse_metrics
 from rag.config import Settings
 from rag.evaluator import Evaluator
 from rag.rubric import ExamCriterion, parse_rubric_csv
@@ -65,7 +64,6 @@ from rag.question_import import match_question_rubrics, parse_question_file
 from rag.rosters import parse_assignment_workbook
 from rag.sessions import SessionStore
 from rag.exam_access import initialize_assignments, can_start_exam, assigned_students, assign_students, remove_assignment
-from rag.verification import initialize_verification, owned_session, verification_summary, review_verification
 from rag.database import database_path, initialize_database, connect, update_existing_questions, save_avatar, save_publication, read_publication
 
 # ================= CONFIG (override with environment variables) =================
@@ -116,8 +114,6 @@ def db():
 
 def init_db():
     initialize_database(DB_PATH)
-    with db() as c:
-        c.execute(CREATE_METRICS)
 
 
 init_db()
@@ -624,8 +620,6 @@ def attainment_report(session_id: str, user: dict = Depends(require_faculty)):
             "FROM RECORDING WHERE SessionID=? ORDER BY StartTime, RecordingID",
             (session_id,),
         ).fetchall()
-    with db() as connection:
-        report["verification"] = verification_summary(connection, session_id)
     report['recordings'] = [
         {'id': row['RecordingID'], 'start_time': row['StartTime'],
          'end_time': row['EndTime'], 'status': row['RecordingStatus'],
@@ -633,39 +627,6 @@ def attainment_report(session_id: str, user: dict = Depends(require_faculty)):
         for row in recordings
     ]
     return report
-
-
-class IdentityReviewRequest(BaseModel):
-    status: str
-    note: str = Field(default="", max_length=1000)
-
-
-@app.get("/api/reports/{session_id}/verification/{kind}")
-def identity_photo(session_id: str, kind: str, user: dict = Depends(require_faculty)):
-    if kind not in ("id", "face"):
-        raise HTTPException(404, "Verification photo not found.")
-    with db() as connection:
-        if not owned_session(connection, session_id, user["id"]):
-            raise HTTPException(404, "Verification photo not found.")
-        initialize_verification(connection)
-        column = "IDPhoto" if kind == "id" else "FacePhoto"
-        row = connection.execute(f"SELECT {column} FROM SESSION_VERIFICATION WHERE SessionID=?", (session_id,)).fetchone()
-        if not row:
-            raise HTTPException(404, "Verification photo not found.")
-        photo = bytes(row[0])
-    return Response(photo, media_type="image/jpeg", headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
-
-
-@app.post("/api/reports/{session_id}/verification")
-def review_identity(session_id: str, body: IdentityReviewRequest, user: dict = Depends(require_faculty)):
-    try:
-        with db() as connection:
-            result = review_verification(connection, session_id, user["id"], body.status, body.note.strip())
-        return {"verification": result}
-    except PermissionError:
-        raise HTTPException(404, "Verification record not found.") from None
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from None
 
 
 # ================= COURSES =================
@@ -992,10 +953,7 @@ async def upload_exam_assignments(
 @app.get("/api/exams/{exam_id}/edit")
 def open_exam_for_editing(exam_id: str, user: dict = Depends(require_faculty)):
     row = get_exam_row(exam_id, user)
-    with db() as c:
-        metrics = latest_metrics(c, exam_id)
     return {"exam_id": row["id"], "course_id": row["course_id"], "status": row["status"],
-            "attainment_metrics": metrics,
             "settings": json.loads(row["settings"] or "{}"), "questions": json.loads(row["questions"] or "[]")}
 
 
@@ -1049,22 +1007,6 @@ async def preview_question_rubrics(exam_id: str, prompts: str = Form(...),
         return {"rubrics": match_question_rubrics(rows, draft_prompts)}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-
-
-@app.post("/api/exams/{exam_id}/attainment-metrics")
-async def upload_attainment_metrics(exam_id: str, file: UploadFile = File(...), user: dict = Depends(require_faculty)):
-    get_exam_row(exam_id, user)
-    if Path(file.filename or "").suffix.lower() != ".csv":
-        raise HTTPException(415, "Choose a CSV file.")
-    data = await file.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        raise HTTPException(413, "The rubric CSV must be 64 KB or smaller.")
-    try:
-        rows = parse_metrics(data)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    with db() as c:
-        return {"attainment_metrics": append_metrics(c, exam_id, rows)}
 
 
 @app.post("/api/exams/generate")
@@ -1350,7 +1292,6 @@ def prepare_publication(exam_id: str, s: PublishRequest, user: dict, progress: d
         ],
     }
     with db() as c:
-        exam["attainment_metrics"] = latest_metrics(c, exam_id)
         try:
             previous_publication = read_publication(c, exam_id)
         except KeyError:
@@ -1450,7 +1391,6 @@ def get_exam(exam_id: str, user: dict = Depends(require_user)):
     except KeyError:
         raise HTTPException(404, "Exam not found or not published.")
     if user["role"] != "faculty":
-        exam.pop("attainment_metrics", None)
         exam["questions"] = [{k: q.get(k) for k in STUDENT_FIELDS} for q in exam["questions"]]
     return exam
 

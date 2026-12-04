@@ -194,10 +194,6 @@ def build_attainment_report(exam: dict, session: dict, turns: list[dict]) -> dic
                 suffix = metric["criterion_id"].rsplit("_M", 1)[-1]
                 cid = f"{question_id}_M{suffix}"
                 metric_points[cid] = {**metric, "criterion_id": cid}
-        elif not question_turns and not first_turn:
-            for metric in exam.get("attainment_metrics", []):
-                cid = f"{question_id}_{metric['id']}"
-                metric_points[cid] = {"criterion_id": cid, "text": metric["metric"]}
         key_points.extend(metric_points.values())
         exchanges = []
         previous_action = ""
