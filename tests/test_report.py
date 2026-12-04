@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from rag.report import build_attainment_report, load_turns
+from rag.database import connect
 from rag.sessions import SessionStore
 
 EXAM = {
@@ -41,9 +42,21 @@ def evaluation(results, uncertainty="low", misconceptions=()):
 class AttainmentReportTests(unittest.TestCase):
     def setUp(self):
         self.directory = TemporaryDirectory()
-        self.store = SessionStore(Path(self.directory.name) / "sessions.sqlite3")
+        path = Path(self.directory.name) / "sessions.sqlite3"
+        self.store = SessionStore(path)
+        with connect(path) as connection:
+            connection.execute("INSERT INTO users VALUES(1,'prof','Professor','faculty','hash','now')")
+            connection.execute("INSERT INTO users VALUES(2,'student1','Test Student','student','hash','now')")
+            connection.execute("INSERT INTO courses VALUES('crs_1',1,'CIS304','Report Course','Fall','now')")
+            connection.execute("INSERT INTO USER_COURSE VALUES(2,'crs_1')")
+            connection.execute("""INSERT INTO exams(
+                id,course_id,professor_id,title,settings,questions,status,created_at,published_at
+            ) VALUES(?,?,?,?,?,?,?,?,?)""", (
+                EXAM["exam_id"], "crs_1", 1, EXAM["title"], "{}",
+                json.dumps(EXAM["questions"]), "published", "now", "now",
+            ))
         self.session = self.store.create(
-            "crs_1", EXAM["exam_id"], student_username="student1", student_name="Test Student"
+            "crs_1", EXAM["exam_id"], student_id=2
         )
         sid = self.session["id"]
         # q1: opening answer partly right, follow-up fills the gap.

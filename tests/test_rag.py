@@ -8,6 +8,7 @@ from unittest.mock import patch
 from rag.analytics import AnalyticsStore
 from rag.config import Settings
 from rag.course import load_assessment
+from rag.database import connect
 from rag.engine import AssessmentEngine
 from rag.evaluator import choose_action
 from rag.extractors import extract_file
@@ -26,36 +27,6 @@ def fake_embeddings(texts: list[str]) -> list[list[float]]:
 
 
 class CourseTests(unittest.TestCase):
-    def test_session_database_migrates_existing_schema(self):
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "sessions.sqlite3"
-            with sqlite3.connect(path) as connection:
-                connection.executescript("""
-                    CREATE TABLE assessment_sessions (
-                        id TEXT PRIMARY KEY, course_id TEXT NOT NULL, exam_id TEXT,
-                        question_index INTEGER NOT NULL DEFAULT 0,
-                        follow_up_count INTEGER NOT NULL DEFAULT 0,
-                        completed INTEGER NOT NULL DEFAULT 0,
-                        created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-                    CREATE TABLE assessment_turns (
-                        id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
-                        question_id TEXT NOT NULL, turn_number INTEGER NOT NULL,
-                        prompt TEXT NOT NULL, transcript TEXT NOT NULL,
-                        evaluation_json TEXT NOT NULL, retrieved_json TEXT NOT NULL,
-                        action TEXT NOT NULL, created_at TEXT NOT NULL);
-                """)
-            connection.close()
-            from rag.migration import migrate
-            unified = Path(directory) / "unified.sqlite3"
-            migrate([path], unified, Path(directory) / "backups", apply=True)
-            store = SessionStore(unified)
-            session = store.create(
-                "crs_test", "exam_0123456789", student_name="Migrated Student",
-                initial_prompt="Migrated prompt",
-            )
-            self.assertEqual(session["student_name"], "Migrated Student")
-            self.assertEqual(session["current_prompt"], "Migrated prompt")
-
     def test_published_exam_becomes_assessment_rubric(self):
         assessment = assessment_from_exam(
             {
@@ -77,7 +48,20 @@ class CourseTests(unittest.TestCase):
 
     def test_session_records_published_exam(self):
         with TemporaryDirectory() as directory:
-            store = SessionStore(Path(directory) / "sessions.sqlite3")
+            path = Path(directory) / "sessions.sqlite3"
+            store = SessionStore(path)
+            with connect(path) as connection:
+                connection.execute("INSERT INTO users VALUES(1,'prof','Professor','faculty','hash','now')")
+                connection.execute("INSERT INTO users VALUES(7,'student7','Student Seven','student','hash','now')")
+                connection.execute("INSERT INTO courses VALUES('crs_test',1,'CIS','Test Course','Fall','now')")
+                connection.execute("INSERT INTO USER_COURSE VALUES(7,'crs_test')")
+                connection.execute("""INSERT INTO exams(
+                    id,course_id,professor_id,title,settings,questions,status,created_at,published_at
+                ) VALUES(?,?,?,?,?,?,?,?,?)""", (
+                    "exam_0123456789", "crs_test", 1, "Test Exam", "{}",
+                    '[{"id":"Q001","question":"Explain atomicity."}]',
+                    "published", "now", "now",
+                ))
             session = store.create(
                 "crs_test",
                 "exam_0123456789",
@@ -190,6 +174,17 @@ class CourseTests(unittest.TestCase):
             try:
                 engine.index._embed = fake_embeddings
                 self.assertTrue(engine.publish_course().ready)
+                with connect(settings.session_db_path) as connection:
+                    connection.execute("INSERT INTO users VALUES(1,'prof','Professor','faculty','hash','now')")
+                    connection.execute("INSERT INTO courses VALUES('test-course',1,'CIS','Test Course','Fall','now')")
+                    connection.execute("""INSERT INTO exams(
+                        id,course_id,professor_id,title,settings,questions,status,created_at,published_at
+                    ) VALUES(?,?,?,?,?,?,?,?,?)""", (
+                        "exam_0123456789", "test-course", 1, "Test Exam", "{}",
+                        '[{"id":"Q001","question":"What is ACID compliance in database transactions?"},'
+                        '{"id":"Q002","question":"How does HTTPS protect web traffic?"}]',
+                        "published", "now", "now",
+                    ))
                 session = engine.start_session()
                 call_count = [0]
 

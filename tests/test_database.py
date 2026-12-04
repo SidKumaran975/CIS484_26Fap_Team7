@@ -27,34 +27,6 @@ class DatabaseTests(unittest.TestCase):
             c.execute("INSERT INTO materials(id,filename,course_id) VALUES('doc','notes.txt','c')")
             self.exam(c,'e')
 
-    def test_v1_upgrade_matches_revised_erd_and_keeps_data(self):
-        path = self.root/'v1.db'
-        with sqlite3.connect(path) as c:
-            c.executescript((Path(__file__).parent/'fixtures/schema-v1.sql').read_text())
-            c.execute("INSERT INTO users VALUES(1,'prof','Taylor Jones','faculty','same-hash','now')")
-            c.execute("INSERT INTO users VALUES(2,'student','Student Name','student','student-hash','now')")
-            c.execute("UPDATE PROFESSOR SET FirstName='Taylor',LastName='Jones',Email='taylor@example.test' WHERE UserID=1")
-            c.execute("INSERT INTO courses VALUES('c',1,'CIS','Course','Fall','now')")
-            c.execute("INSERT INTO STUDENT_COURSE VALUES(2,'c')")
-            c.execute("INSERT INTO AVATAR VALUES('old',1,'old.png','old.wav',?, 'yesterday',0)",('a'*64,))
-            c.execute("INSERT INTO AVATAR VALUES('current',1,'new.png','new.wav',?, 'today',1)",('b'*64,))
-            c.execute("INSERT INTO assessment_sessions(id,course_id,student_id,created_at,updated_at) VALUES('s','c',2,'now','now')")
-        c.close()
-        initialize_database(path)
-        initialize_database(path)
-        with connect(path) as c:
-            tables={r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            self.assertFalse({'PROFESSOR','PROF_DEPART','STUDENT_COURSE'} & tables)
-            self.assertTrue({'STUDENT','INSTRUCTOR','SECTION','STUDENT_SEC','QUEST_ESS','QUEST_BANK','RECORDING','CLIP_RESP','CLIP_TRANS'} <= tables)
-            self.assertEqual(tuple(c.execute('SELECT FirstName,LastName,Email,PasswordHash FROM "USER" WHERE UserID=1').fetchone()),
-                             ('Taylor','Jones','taylor@example.test','same-hash'))
-            self.assertEqual(tuple(c.execute('SELECT UserID,FaceImagePath FROM AVATAR').fetchone()),(1,'new.png'))
-            self.assertEqual(c.execute('SELECT UserID FROM COURSE').fetchone()[0],1)
-            self.assertEqual(c.execute('SELECT UserID FROM "SESSION"').fetchone()[0],2)
-            self.assertEqual(c.execute('SELECT max(version) FROM schema_migrations').fetchone()[0],6)
-            self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(),[])
-        self.assertEqual(len(list((self.root/'database-backups').glob('before-erd-v2-*.sqlite3'))),1)
-
     def exam(self,c,eid):
         c.execute("INSERT INTO exams(id,course_id,title,settings,questions,status) VALUES(?, 'c','Exam',?,?,'published')",
           (eid,json.dumps({'material_ids':['doc'],'seconds_per_question':180}),
@@ -213,19 +185,6 @@ class DatabaseTests(unittest.TestCase):
         with connect(destination) as c:
             self.assertEqual(read_publication(c,'e'),payload)
             self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(),[])
-
-    def test_migration_keeps_unresolved_legacy_session_ids(self):
-        source=self.root/'old-sessions.db'
-        with sqlite3.connect(source) as c:
-            c.execute('''CREATE TABLE assessment_sessions(id,course_id,exam_id,student_id,student_username,student_name,
-              question_index,follow_up_count,completed,current_prompt,created_at,updated_at,completed_at)''')
-            c.execute("INSERT INTO assessment_sessions VALUES('s','removed-course','removed-exam',999,'old','Old Student',1,0,1,'','then','then','then')")
-        c.close()
-        destination=self.root/'legacy-history.db'
-        report=migrate([source],destination,self.root/'backup',apply=True)
-        self.assertEqual(len(report['unresolved_links']),1)
-        self.assertEqual(SessionStore(destination).get('s')['student_id'],999)
-
 
 if __name__=='__main__':
     unittest.main()

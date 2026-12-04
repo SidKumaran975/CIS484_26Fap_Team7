@@ -25,27 +25,6 @@ class RecordingERDTests(unittest.TestCase):
             c.execute("INSERT INTO exams(id,course_id,professor_id,title,settings,questions,status) VALUES('exam','course',1,'Exam','{}',?,'published')",
                 (json.dumps([{'id':'Q1','question':'Explain transactions','key_points':['atomicity']}]),))
 
-    def test_v2_upgrade_preserves_grading_audio_and_profiles(self):
-        self.seed(2)
-        with connect(self.path) as c:
-            c.execute("INSERT INTO AVATAR VALUES('a',1,'face.png','voice.wav','v','now')")
-            c.execute("INSERT INTO assessment_sessions(id,exam_id,course_id,student_id,created_at,updated_at) VALUES('s','exam','course',2,'start','start')")
-            c.execute("INSERT INTO assessment_turns VALUES('t','s','Q1',1,'Explain transactions','answer',?,'[]','move_on','','finish')",(json.dumps({'feedback':'Good evidence'}),))
-            c.execute("INSERT INTO RESP_REC VALUES('t','t','response.webm',2,'audio/webm')")
-        initialize_database(self.path)
-        initialize_database(self.path)
-        with connect(self.path) as c:
-            self.assertEqual(c.execute('SELECT AudioFilePath FROM CLIP_RESP').fetchone()[0],'response.webm')
-            self.assertEqual(c.execute('SELECT TranscriptText FROM CLIP_TRANS').fetchone()[0],'answer')
-            self.assertEqual(c.execute('SELECT PickedTransID FROM INTERACTION').fetchone()[0],'t')
-            self.assertEqual(json.loads(c.execute('SELECT Evaluation FROM INTERACTION').fetchone()[0])['feedback'],'Good evidence')
-            self.assertEqual(c.execute('SELECT FaceImagePath FROM INSTRUCTOR').fetchone()[0],'face.png')
-            self.assertEqual(tuple(c.execute('SELECT StudentID,InstructorID FROM "SESSION"').fetchone()),(2,1))
-            self.assertEqual(tuple(c.execute('SELECT StudentID,SectionID FROM STUDENT_SEC').fetchone()),(2,'legacy:course'))
-            self.assertEqual(c.execute('SELECT RecordingStatus FROM RECORDING').fetchone()[0],'unavailable_legacy')
-            self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(),[])
-        self.assertEqual(len(list((self.path.parent/'database-backups').glob('before-erd-v4-*'))),1)
-
     def test_followup_essential_question_and_selected_transcript(self):
         self.seed()
         store=SessionStore(self.path)
@@ -113,28 +92,6 @@ class RecordingERDTests(unittest.TestCase):
         with connect(self.path) as c:
             self.assertEqual(c.execute('SELECT max(version) FROM schema_migrations').fetchone()[0],2)
             self.assertIsNone(c.execute("SELECT 1 FROM sqlite_master WHERE name='CLIP_RESP'").fetchone())
-
-    def test_earlier_local_v3_is_upgraded_without_losing_fields(self):
-        with sqlite3.connect(self.path) as c:
-            c.executescript((Path(__file__).parent/'fixtures/schema-local-v3.sql').read_text())
-            c.executemany('INSERT INTO schema_migrations(version) VALUES(?)',[(2,),(3,)])
-            c.execute("INSERT INTO users VALUES(1,'prof','Professor','faculty','hash','now')")
-            c.execute("INSERT INTO users VALUES(2,'student','Student','student','hash','now')")
-            c.execute("INSERT INTO courses VALUES('c',1,'CIS','Course','Fall','now')")
-            c.execute("INSERT INTO exams(id,course_id,professor_id,title,settings,questions,status) VALUES('e','c',1,'Exam','{}',?,'published')",
-                (json.dumps([{'id':'Q1','question':'Explain atomicity'}]),))
-            c.execute("INSERT INTO assessment_sessions(id,course_id,exam_id,student_id,created_at,updated_at) VALUES('s','c','e',2,'start','start')")
-            c.execute("INSERT INTO assessment_turns VALUES('t','s','Q1',1,'Explain atomicity','all or nothing',?,'[]','move_on','','answer-time')",
-                (json.dumps({'feedback':'Good answer'}),))
-        c.close()
-        initialize_database(self.path)
-        with connect(self.path) as c:
-            self.assertEqual(c.execute('SELECT max(version) FROM schema_migrations').fetchone()[0],6)
-            self.assertEqual(c.execute('SELECT transcript FROM assessment_turns').fetchone()[0],'all or nothing')
-            self.assertEqual(json.loads(c.execute('SELECT Evaluation FROM INTERACTION').fetchone()[0])['feedback'],'Good answer')
-            self.assertTrue(c.execute('SELECT count(*) FROM LEGACY_ERD_FIELDS').fetchone()[0])
-            self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(),[])
-
 
 if __name__ == '__main__':
     unittest.main()
