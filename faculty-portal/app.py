@@ -1346,9 +1346,9 @@ def prepare_publication(exam_id: str, s: PublishRequest, user: dict, progress: d
             raise HTTPException(404, "Exam was removed during preparation.")
         questions_json = json.dumps(s.questions)
         update_existing_questions(c, exam_id, questions_json)
-        c.execute("UPDATE exams SET title=?, settings=?, questions=?, status='published', published_at=?, professor_id=?, media_version=? WHERE id=?",
+        c.execute("UPDATE exams SET title=?, settings=?, questions=?, status='published', published_at=?, media_version=? WHERE id=?",
                   (s.title, settings.model_dump_json(), questions_json, published,
-                   user["id"], profile["version"] if profile else None, exam_id))
+                   profile["version"] if profile else None, exam_id))
         save_publication(c, exam)
     # JSON remains a compatible export; the database is authoritative.
     temporary = path.with_suffix(".json.tmp")

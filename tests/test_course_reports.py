@@ -26,15 +26,15 @@ class CourseReportsTests(unittest.TestCase):
                 INSERT INTO COURSE(CourseID,UserID,CourseCode,CourseName,Term,CreatedAt)
                 VALUES ('crs_304',1,'CIS304','Enterprise Architecture','Fall 2026','{NOW}'),
                        ('crs_330',2,'CIS330','Databases','Fall 2026','{NOW}');
-                INSERT INTO EXAM(ExamID,CourseID,ExamTitle,ExamStatus,CreatedAt,PublishedAt,UserID)
-                VALUES ('exam_a','crs_304','ERP Oral Exam','published','{NOW}','{NOW}',1),
-                       ('exam_old','crs_304','Deleted Exam','published','{NOW}','{NOW}',1),
-                       ('exam_b','crs_330','SQL Oral Exam','published','{NOW}','{NOW}',2);
+                INSERT INTO EXAM(ExamID,CourseID,ExamTitle,ExamStatus,CreatedAt,PublishedAt)
+                VALUES ('exam_a','crs_304','ERP Oral Exam','published','{NOW}','{NOW}'),
+                       ('exam_old','crs_304','Deleted Exam','published','{NOW}','{NOW}'),
+                       ('exam_b','crs_330','SQL Oral Exam','published','{NOW}','{NOW}');
                 UPDATE EXAM SET DeletedAt='{NOW}' WHERE ExamID='exam_old';
-                INSERT INTO "SESSION"(SessionID,UserID,StudentID,ExamID,CourseID,StartTime,EndTime,SessionStatus,UpdatedAt,StudentUserName,StudentName)
-                VALUES ('sess-1',10,10,'exam_a','crs_304','2026-11-07T14:00:00+00:00','2026-11-07T14:20:00+00:00','completed','{NOW}','student1','Test Student'),
-                       ('sess-2',11,11,'exam_a','crs_304','2026-11-07T14:30:00+00:00',NULL,'active','{NOW}','student2','Second Student'),
-                       ('sess-3',10,10,'exam_b','crs_330','2026-11-07T13:00:00+00:00',NULL,'interrupted','{NOW}','student1','Test Student');
+                INSERT INTO "SESSION"(SessionID,StudentID,ExamID,StartTime,EndTime,SessionStatus,UpdatedAt)
+                VALUES ('sess-1',10,'exam_a','2026-11-07T14:00:00+00:00','2026-11-07T14:20:00+00:00','completed','{NOW}'),
+                       ('sess-2',11,'exam_a','2026-11-07T14:30:00+00:00',NULL,'active','{NOW}'),
+                       ('sess-3',10,'exam_b','2026-11-07T13:00:00+00:00',NULL,'interrupted','{NOW}');
                 """
             )
         self.connection = connect(self.path)

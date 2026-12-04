@@ -10,7 +10,7 @@ import sqlite3
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 def database_path() -> Path:
@@ -259,6 +259,9 @@ def initialize_database(path: Path | None = None, *, target_version: int = SCHEM
         if target_version >= 8 and version is not None:
             from .erd_v8 import upgrade_v7
             upgrade_v7(path)
+        if target_version >= 9 and version is not None:
+            from .erd_v9 import upgrade_v8
+            upgrade_v8(path)
     with connect(path) as c:
         legacy = c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('users','courses','assessment_sessions')").fetchall()
         if legacy:
@@ -293,6 +296,9 @@ def initialize_database(path: Path | None = None, *, target_version: int = SCHEM
     if target_version >= 8:
         from .erd_v8 import upgrade_v7
         upgrade_v7(path)
+    if target_version >= 9:
+        from .erd_v9 import upgrade_v8
+        upgrade_v8(path)
 
 
 def _repair_missing_surnames(c) -> None:

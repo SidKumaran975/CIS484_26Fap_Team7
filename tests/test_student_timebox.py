@@ -23,11 +23,11 @@ class StudentTimeboxTests(unittest.TestCase):
                 VALUES (1,'babik','x','faculty','Dr. Babik','{NOW}');
                 INSERT INTO COURSE(CourseID,UserID,CourseCode,CourseName,Term,CreatedAt)
                 VALUES ('crs_304',1,'CIS304','Enterprise Architecture','Fall 2026','{NOW}');
-                INSERT INTO EXAM(ExamID,CourseID,ExamTitle,ExamStatus,CreatedAt,PublishedAt,SettingsJSON,UserID)
+                INSERT INTO EXAM(ExamID,CourseID,ExamTitle,ExamStatus,CreatedAt,PublishedAt,SettingsJSON)
                 VALUES ('exam_a','crs_304','Two Minute Exam','published','{NOW}','{NOW}',
-                        '{{"seconds_per_question": 120}}',1),
-                       ('exam_b','crs_304','Old Exam','published','{NOW}','2026-11-01T00:00:00+00:00','{{}}',1),
-                       ('exam_c','crs_304','Draft Exam','draft','{NOW}',NULL,'{{"seconds_per_question": 60}}',1);
+                        '{{"seconds_per_question": 120}}'),
+                       ('exam_b','crs_304','Old Exam','published','{NOW}','2026-11-01T00:00:00+00:00','{{}}'),
+                       ('exam_c','crs_304','Draft Exam','draft','{NOW}',NULL,'{{"seconds_per_question": 60}}');
                 """
             )
         patcher = mock.patch.object(faculty, "FACULTY_DB_PATH", self.path)
