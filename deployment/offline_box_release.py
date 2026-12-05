@@ -23,6 +23,8 @@ import urllib.request
 REPO_PART = 'CIS484_26Fap_Team7/CIS484_26Fap_Team7'
 BASE = '73c22b5625319755ee3e4d8169af1735bea18c15'
 GPU_BASE = 'e83b0c9ac34945947e14f1386194bf9563a3f8e7'
+PREVIOUS_RELEASES = {'31796c6fde74a1c9bd4e53e2f9d889e83ca0510d',
+                     'e9b1360c8f91386958e2a21ef31587771b14a77b'}
 RUNTIME_PREFLIGHT = (
     'import sys; print("STT Python:", sys.version.split()[0], sys.executable, flush=True); '
     'assert sys.version_info >= (3,10), "Python 3.10 or newer is required"; '
@@ -158,7 +160,7 @@ class Release:
         return {**os.environ, 'STT_PYTHON': str(self.python), 'STT_PORT': '8400', 'STUDENT_PORT': '8400',
                 'PORT': '8401', 'APP_DB_PATH': str(self.db), 'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1',
                 'WHISPER_MODEL': str(self.payload/'models/faster-whisper-base.en'),
-                'WHISPER_DEVICE': 'cuda', 'WHISPER_COMPUTE_TYPE': 'int8_float16'}
+                'WHISPER_DEVICE': 'cuda', 'WHISPER_COMPUTE_TYPE': 'int8_float16', 'FOLLOW_UP_PLAYBACK': 'video'}
 
     def verify_payload(self):
         lines = (self.payload/'SHA256SUMS').read_text().splitlines()
@@ -179,6 +181,10 @@ class Release:
         run(['git', '-C', self.repo, 'bundle', 'verify', bundle])
         if not self.stage.exists():
             run(['git', '-c', 'core.autocrlf=false', 'clone', '--quiet', '--branch', 'offline-box-release', bundle, self.stage])
+        else:
+            require(not run(['git','-C',self.stage,'status','--porcelain'],capture=True), 'Staged source has local edits; review before updating')
+            run(['git','-C',self.stage,'fetch',bundle,'refs/heads/offline-box-release:refs/remotes/offline/release'])
+            run(['git','-C',self.stage,'merge','--ff-only','refs/remotes/offline/release'])
         actual = run(['git', '-C', self.stage, 'rev-parse', 'HEAD'], capture=True)
         require(actual == self.target, 'Staged source does not match release commit')
 
@@ -191,7 +197,7 @@ class Release:
         require(self.python.is_file(), f'Missing confirmed STT environment: {self.python}')
         require(shutil.disk_usage(self.repo).free >= 6*1024**3, 'At least 6 GiB of free disk space is required')
         require(self.git('rev-parse', '--show-toplevel') == str(self.repo), 'Wrong server repository')
-        require(self.git('rev-parse', 'HEAD') in {BASE, GPU_BASE, self.target}, 'Unexpected server commit; review before applying')
+        require(self.git('rev-parse', 'HEAD') in {BASE, GPU_BASE, self.target} | PREVIOUS_RELEASES, 'Unexpected server commit; review before applying')
         require(not self.git('diff', '--cached', '--name-only'), 'Staged server changes need review')
         edits = self.git('diff', '--name-only').splitlines()
         require(all(p == 'speech-to-text/index.html' for p in edits), 'Unexpected tracked server edits; preserve and review them')
@@ -300,6 +306,44 @@ class Release:
         print(json.dumps(state, indent=2), flush=True)
         print('INSTALL COMPLETE: code updated; schema 10; questions preserved; GPU decode passed. App is stopped.', flush=True)
 
+    def update_video(self):
+        """Apply the video-only hotfix without installing packages or migrating DBs."""
+        self.verify_payload()
+        previous = self.git('rev-parse', 'HEAD')
+        require(previous in PREVIOUS_RELEASES | {self.target}, 'This code-only update requires a previously installed release')
+        require((self.payload/'INSTALL-RESULT.json').is_file(), 'Existing release install report is missing; review deployment first')
+        require(not self.git('diff','--name-only') and not self.git('diff','--cached','--name-only'),
+                'Tracked server edits need review before the code-only update')
+        before = db_facts(self.db)
+        require(before['schema'] == 10 and not before['has_question_exam_column'], 'Expected existing schema 10; no migration will be run')
+        self.stage_source()
+        self.git('fetch', self.payload/'capstone-release.bundle',
+                 'refs/heads/offline-box-release:refs/remotes/offline/box-release')
+        self.git('merge-base','--is-ancestor','HEAD',self.target)
+        allowed = {'README.md','speech-to-text/app.py','deployment/offline_box_release.py',
+                   'tests/test_follow_up_video.py','tests/test_offline_box_release.py'}
+        changes = self.git('diff','--name-only','HEAD',self.target).splitlines()
+        require(set(changes) <= allowed, 'Incoming hotfix contains changes outside the reviewed video/tooling files')
+        for path in self.git('diff','--name-only','--diff-filter=A','HEAD',self.target).splitlines():
+            require(not (self.repo/path).exists(), f'Untracked server file would be replaced: {path}')
+        self.stop()
+        before = db_facts(self.db)
+        backup = self.home/'capstone-backups'/('video-update-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
+        backup.mkdir(parents=True)
+        (backup/'previous-commit.txt').write_text(previous+'\n')
+        (backup/'start-ubuntu.sh').write_bytes((self.repo/'start-ubuntu.sh').read_bytes())
+        self.git('bundle','create',backup/'previous-code.bundle','HEAD')
+        snapshot(self.db,backup/'assessment-unchanged.sqlite3')
+        self.git('merge','--ff-only','refs/remotes/offline/box-release')
+        require(db_facts(self.db) == before, 'Database verification changed unexpectedly; keep app stopped')
+        require((self.repo/'start-ubuntu.sh').read_bytes() == (backup/'start-ubuntu.sh').read_bytes(), 'Server launcher changed unexpectedly')
+        result_file = self.payload/'INSTALL-RESULT.json'
+        state = json.loads(result_file.read_text())
+        state.update(commit=self.target, video_fix='video_first', video_fix_backup=str(backup))
+        result_file.write_text(json.dumps(state,indent=2)+'\n')
+        print('VIDEO UPDATE COMPLETE: code updated; database unchanged; no migrations or package installs. App is stopped.',flush=True)
+        print('Code backup:', backup,flush=True)
+
     def start(self):
         require((self.payload/'INSTALL-RESULT.json').is_file(), 'Run the successful installer before starting this release')
         require(self.git('rev-parse', 'HEAD') == self.target, 'Code no longer matches this release')
@@ -341,19 +385,21 @@ class Release:
                     require(health.get('status') == 'ok', 'Student health status failed')
                     require(health.get('whisper_device') == 'cuda',
                             'The running app is not using CUDA; inspect startup overrides and logs')
+                    require(health.get('follow_up_playback') == 'video', 'Running app still has audio-first follow-ups configured')
                     print('Running Faster Whisper:', health.get('whisper_device'), health.get('whisper_precision'), flush=True)
+                    print('Follow-up playback: video',flush=True)
             print('HTTP 200:', url, flush=True)
         print('PASS: release commit matches; schema 10; integrity ok; foreign-key errors 0', flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['check', 'install', 'start', 'status', 'stop'])
+    parser.add_argument('action', choices=['check', 'install', 'start', 'status', 'stop', 'update-video'])
     parser.add_argument('--payload', type=Path, required=True)
     args = parser.parse_args()
     try:
         release = Release(args.payload)
-        getattr(release, args.action)()
+        getattr(release, args.action.replace('-', '_'))()
     except (RuntimeError, OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as error:
         print('STOP:', error, file=sys.stderr, flush=True)
         return 1

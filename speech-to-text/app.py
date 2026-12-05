@@ -110,6 +110,7 @@ def transcribe_audio(model: WhisperModel, audio_path: Path) -> str:
 
 
 def add_media(response: dict, media: MediaGenerator, prompt_key: str, examiner: dict | None = None) -> dict:
+    response["replay_video_url"] = None
     if response.get("completed"):
         response["media_url"] = None
         response["media_error"] = None
@@ -173,6 +174,7 @@ def health():
         "avatar_enabled": settings.media_mode == "avatar",
         "whisper_device": getattr(app.state, "whisper_device", None),
         "whisper_precision": getattr(app.state, "whisper_precision", None),
+        "follow_up_playback": os.environ.get("FOLLOW_UP_PLAYBACK", "video"),
     }
 
 
@@ -353,7 +355,7 @@ async def submit_answer(
                         update_stage("Preparing follow-up media…" if response["action"] in {"probe", "clarify", "deepen"} else "Loading the next question…")
                     if (not response["completed"] and response["action"] in {"probe", "clarify", "deepen"}
                             and app.state.settings.media_mode == "avatar"
-                            and os.environ.get("FOLLOW_UP_PLAYBACK", "audio_first") == "audio_first"):
+                            and os.environ.get("FOLLOW_UP_PLAYBACK", "video") == "audio_first"):
                         update_stage("Generating follow-up audio (voice synthesis)…")
                         url = await run_in_threadpool(
                             app.state.media.generate, response["next_prompt"], examiner, speech_only=True
@@ -361,6 +363,8 @@ async def submit_answer(
                         response.update(media_url=url, media_error=None, replay_video_url=url[:-4] + ".mp4")
                         background_tasks.add_task(prepare_replay, response.copy(), examiner, sessions)
                     else:
+                        if not response["completed"] and response["action"] in {"probe", "clarify", "deepen"} and app.state.settings.media_mode == "avatar":
+                            update_stage("Generating follow-up video (voice synthesis and lip sync)…")
                         response = await run_in_threadpool(
                             add_media, response, app.state.media, "next_prompt", examiner
                         )
@@ -368,7 +372,7 @@ async def submit_answer(
             except Exception as exc:
                 # The answer is already committed. Return the next interaction,
                 # never ask the student to submit the previous answer again.
-                logging.getLogger(__name__).error("Next question media failed (%s)", type(exc).__name__)
+                logging.getLogger(__name__).exception("Next question media failed")
                 response.update(media_url=None, media_error="Your answer was saved. Retry loading the next question.", replay_video_url=None)
             return response
     except HTTPException:
@@ -412,7 +416,7 @@ def retry_question_media(session_id: str, interaction_id: str, background_tasks:
         exam, _ = load_published_exam(session["exam_id"])
         response = {"session_id": session_id, "interaction_id": interaction_id, "next_prompt": pending[0], "completed": False}
         examiner = exam.get("examiner")
-        if session["follow_up_count"] and app.state.settings.media_mode == "avatar" and os.environ.get("FOLLOW_UP_PLAYBACK", "audio_first") == "audio_first":
+        if session["follow_up_count"] and app.state.settings.media_mode == "avatar" and os.environ.get("FOLLOW_UP_PLAYBACK", "video") == "audio_first":
             url = app.state.media.generate(pending[0], examiner, speech_only=True)
             response.update(media_url=url, media_error=None, replay_video_url=url[:-4] + ".mp4")
             background_tasks.add_task(prepare_replay, response.copy(), examiner, manager.sessions)
@@ -427,7 +431,7 @@ def retry_question_media(session_id: str, interaction_id: str, background_tasks:
     except KeyError as exc:
         raise HTTPException(404, "Assessment not found.") from exc
     except Exception as exc:
-        logging.getLogger(__name__).error("Media retry failed (%s)", type(exc).__name__)
+        logging.getLogger(__name__).exception("Media retry failed")
         raise HTTPException(503, "Could not load the question media. Retry or contact your instructor.") from exc
 
 

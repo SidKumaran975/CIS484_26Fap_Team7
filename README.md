@@ -102,9 +102,11 @@ finished clips in `runtime/media` (or the shared `MEDIA_DIR`). Students can star
 the new version once preparation finishes. Republish an older exam to prepare it
 or to use a newly uploaded professor voice and photo.
 
-For a live follow-up the student hears the synthesized audio as soon as it is
-ready. Wav2Lip builds the replay video from the same audio in the background.
-Set `FOLLOW_UP_PLAYBACK=video` to wait for the avatar on every turn. The recording
+Live follow-ups wait for voice synthesis and lip-sync rendering, then play the
+finished avatar video on the first playback. The media retry uses the same
+behavior without grading the saved answer again. `FOLLOW_UP_PLAYBACK=video` is
+the default; explicitly setting it to `audio_first` opts into audio playback
+with a background video available on replay. The recording
 controls unlock after question playback. An examiner video in the report is a
 rendering of the question; the session recording shows what the student saw.
 
