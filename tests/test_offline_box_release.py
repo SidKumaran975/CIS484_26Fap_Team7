@@ -1,11 +1,15 @@
 """Release safety: concrete config, project-only process selection, DB copying."""
 from contextlib import closing
+from contextlib import redirect_stdout
+import builtins
+import io
 import importlib.util
 import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
+from types import SimpleNamespace
 
 from rag.database import connect, initialize_database
 
@@ -15,6 +19,36 @@ spec.loader.exec_module(release)
 
 
 class OfflineReleaseTests(unittest.TestCase):
+    def preflight(self, version, venv=True, missing_package=False):
+        runtime = SimpleNamespace(version_info=version, version='.'.join(map(str, version)),
+                                  executable='/repo/.venv-main/bin/python',
+                                  prefix='/venv', base_prefix='/usr' if venv else '/venv')
+        def imports(name, *args, **kwargs):
+            if name == 'sys':
+                return runtime
+            if missing_package:
+                raise ImportError('missing runtime dependency')
+            self.assertIn(name, {'faster_whisper', 'ctranslate2'})
+            return SimpleNamespace()
+        namespace = {'__builtins__': {**vars(builtins), '__import__': imports}}
+        with redirect_stdout(io.StringIO()):
+            exec(release.RUNTIME_PREFLIGHT, namespace)
+
+    def test_runtime_accepts_python_310_and_newer(self):
+        for minor in (10, 11, 12, 13, 14):
+            with self.subTest(minor=minor):
+                self.preflight((3, minor, 0))
+
+    def test_runtime_still_rejects_old_python_and_system_interpreter(self):
+        with self.assertRaisesRegex(AssertionError, '3.10 or newer'):
+            self.preflight((3,9,0))
+        with self.assertRaisesRegex(AssertionError, 'venv'):
+            self.preflight((3,12,0), venv=False)
+
+    def test_runtime_still_checks_actual_package_imports(self):
+        with self.assertRaises(ImportError):
+            self.preflight((3,12,0), missing_package=True)
+
     def test_database_configuration_uses_box_paths_and_explicit_exports(self):
         with TemporaryDirectory() as directory:
             repo = Path(directory).resolve()

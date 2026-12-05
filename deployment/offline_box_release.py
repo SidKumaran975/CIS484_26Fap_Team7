@@ -23,6 +23,12 @@ import urllib.request
 REPO_PART = 'CIS484_26Fap_Team7/CIS484_26Fap_Team7'
 BASE = '73c22b5625319755ee3e4d8169af1735bea18c15'
 GPU_BASE = 'e83b0c9ac34945947e14f1386194bf9563a3f8e7'
+RUNTIME_PREFLIGHT = (
+    'import sys; print("STT Python:", sys.version.split()[0], sys.executable, flush=True); '
+    'assert sys.version_info >= (3,10), "Python 3.10 or newer is required"; '
+    'assert sys.prefix != sys.base_prefix, "Expected a venv"; '
+    'import faster_whisper, ctranslate2; print("PASS: .venv-main imports")'
+)
 
 
 def require(condition, message):
@@ -193,8 +199,7 @@ class Release:
             original = self.git('show', 'HEAD:speech-to-text/index.html').replace('\r\n', '\n')
             actual = (self.repo/'speech-to-text/index.html').read_text().strip()
             require(actual == original.replace(':8001', ':8401'), 'Student page has more than the known port edits')
-        run([self.python, '-c', 'import sys; assert sys.version_info[:2]==(3,10), "Expected Python 3.10"; '
-             'assert sys.prefix!=sys.base_prefix, "Expected a venv"; import faster_whisper,ctranslate2; print("PASS: .venv-main imports")'])
+        run([self.python, '-c', RUNTIME_PREFLIGHT])
         run([self.python, '-m', 'pip', 'check'])
         run(['nvidia-smi'])
         self.verify_payload()
