@@ -8,7 +8,7 @@ from pathlib import Path
 from datetime import datetime
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from faster_whisper import WhisperModel
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
@@ -138,7 +138,10 @@ def home(request: Request):
         return RedirectResponse(faculty_portal_url(request, "/login"), status_code=303)
     if user["role"] != "student":
         return RedirectResponse(faculty_portal_url(request), status_code=303)
-    return FileResponse(APP_DIR / "index.html", headers={"Cache-Control": "no-store"})
+    page = (APP_DIR / "index.html").read_text(encoding="utf-8")
+    page = page.replace('<meta name="faculty-port" content="8001">',
+                        f'<meta name="faculty-port" content="{FACULTY_PORT}">')
+    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/admin")

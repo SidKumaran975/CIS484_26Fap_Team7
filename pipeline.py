@@ -92,15 +92,28 @@ def main() -> None:
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     signal.signal(signal.SIGINT, signal.default_int_handler)
     preflight()
+    # The dynamic loader needs these paths before either child Python starts.
+    # Query the STT interpreter, which may use a different venv from this launcher.
+    cuda_paths = subprocess.check_output(
+        [STT_PYTHON, str(ROOT_DIR / "rag" / "cuda_runtime.py")], text=True
+    ).strip()
+    cuda_environment = {}
+    if cuda_paths:
+        existing = os.environ.get("LD_LIBRARY_PATH", "")
+        cuda_environment["LD_LIBRARY_PATH"] = cuda_paths + (os.pathsep + existing if existing else "")
+        log.info("Enabled pip-installed CUDA libraries for Faster Whisper: %s", cuda_paths)
     from rag.bootstrap import prepare_database
     report = prepare_database()
     if report:
         log.info("Migrated legacy databases to %s; backups retained alongside it", report['destination'])
     component_environment = {
         **os.environ,
+        **cuda_environment,
         "STT_PYTHON": STT_PYTHON,
         "MAIN_PYTHON": MAIN_PYTHON,
         "WAV2LIP_PYTHON": WAV2LIP_PYTHON,
+        "STT_PORT": STT_PORT,
+        "PORT": FACULTY_PORT,
     }
     log.info("Starting assessment server at http://%s:%s", STT_HOST, STT_PORT)
     log.info("Starting faculty portal at http://%s:%s/login", STT_HOST, FACULTY_PORT)

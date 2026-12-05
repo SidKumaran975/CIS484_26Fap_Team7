@@ -1,0 +1,3 @@
+# Linux x86_64 only; offline GPU repair, not a full application installation.
+nvidia-cublas-cu12==12.8.4.1
+nvidia-cudnn-cu12==9.10.2.21
