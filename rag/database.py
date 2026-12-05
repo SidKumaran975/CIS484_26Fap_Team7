@@ -10,7 +10,7 @@ import sqlite3
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 def database_path() -> Path:
@@ -262,6 +262,9 @@ def initialize_database(path: Path | None = None, *, target_version: int = SCHEM
         if target_version >= 9 and version is not None:
             from .erd_v9 import upgrade_v8
             upgrade_v8(path)
+        if target_version >= 10 and version is not None:
+            from .erd_v10 import upgrade_v9
+            upgrade_v9(path)
     with connect(path) as c:
         legacy = c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('users','courses','assessment_sessions')").fetchall()
         if legacy:
@@ -299,6 +302,9 @@ def initialize_database(path: Path | None = None, *, target_version: int = SCHEM
     if target_version >= 9:
         from .erd_v9 import upgrade_v8
         upgrade_v8(path)
+    if target_version >= 10:
+        from .erd_v10 import upgrade_v9
+        upgrade_v9(path)
 
 
 def _repair_missing_surnames(c) -> None:
@@ -336,7 +342,8 @@ def update_existing_questions(connection, exam_id: str, questions_json: str) -> 
         SET QuestionData=item.value, QuestionText=coalesce(json_extract(item.value, '$.question'), json_extract(item.value, '$.prompt'), ''),
             SequenceNumber=item.key
         FROM json_each(?) AS item
-        WHERE q.ExamID=? AND q.ExternalQuestionID=json_extract(item.value, '$.id')
+        WHERE q.BankID IN (SELECT BankID FROM QUEST_BANK WHERE ExamID=?)
+          AND q.ExternalQuestionID=json_extract(item.value, '$.id')
           AND (q.QuestionData<>item.value OR q.SequenceNumber<>item.key)
     """, (questions_json, exam_id))
 

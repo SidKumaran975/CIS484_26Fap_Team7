@@ -1,4 +1,20 @@
-# Current schema: recording ERD, version 6
+# Current schema: recording ERD, version 10
+
+Version 10 removes `QUEST_ESS.ExamID`. A question's exam is derived through
+`QUEST_ESS.BankID -> QUEST_BANK.ExamID`. The writable `QUESTION_BANK` compatibility
+view continues to expose `ExamID`, including NULL for unassigned questions.
+Exam-wide `ExternalQuestionID` uniqueness is enforced across all of an exam's
+banks on question inserts/updates and bank reassignment; IDs can repeat in
+different exams. Draft edits reuse questions in any of the exam's banks.
+
+The version 9 to 10 migration first backs up the database, then repairs questions
+with an exam but no bank by selecting an existing bank or creating one for that
+exam. Conflicting exam/bank links or duplicate external IDs in the derived exam
+abort without dropping questions. It verifies every retained question value and
+exam association, all table row counts, SQLite integrity, foreign keys, and all
+compatibility views before committing. Unassigned questions and interaction
+references are preserved. Historical migrations still build their original
+intermediate schemas before applying version 10.
 
 The system implements the recording/interaction ERD, page 10. Version 5 aligns
 the clip key names and allows multiple question banks per exam. Supporting app
@@ -38,7 +54,7 @@ The historical paths and migration status below describe the earlier setup.
 
 ---
 
-# Unified assessment database — revised ERD (schema version 2)
+# Unified assessment database â€” revised ERD (schema version 2)
 
 The application uses one SQLite file, selected by `APP_DB_PATH`. On this laptop
 the normal launcher sets it to

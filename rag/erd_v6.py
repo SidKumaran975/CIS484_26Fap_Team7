@@ -21,7 +21,8 @@ TURN_INSERT = '''CREATE TRIGGER compat_assessment_turns_insert
  EssentialQuestion,ActualQuestionTxt,SequenceNumber,StartTime,NextAction,NextPrompt,
  RetrievedJSON,Evaluation,EndTime)
  VALUES(NEW.id,NEW.session_id,
- (SELECT q.QuestionID FROM QUEST_ESS q JOIN "SESSION" s ON s.ExamID=q.ExamID
+ (SELECT q.QuestionID FROM QUEST_ESS q JOIN QUEST_BANK b ON b.BankID=q.BankID
+ JOIN "SESSION" s ON s.ExamID=b.ExamID
  WHERE s.SessionID=NEW.session_id AND q.ExternalQuestionID=NEW.question_id LIMIT 1),
  NEW.question_id,NEW.prompt,NEW.prompt,NEW.turn_number,coalesce(NEW.created_at,''),
  NEW.action,coalesce(NEW.next_prompt,''),NEW.retrieved_json,NEW.evaluation_json,NEW.created_at);

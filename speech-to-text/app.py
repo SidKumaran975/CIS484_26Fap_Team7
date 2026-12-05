@@ -72,6 +72,8 @@ async def lifespan(app: FastAPI):
                 app.state.whisper = WhisperModel(model, device=device, compute_type=precision)
             run.add_metric("whisper_device", device)
             run.add_metric("whisper_precision", precision)
+            app.state.whisper_device = device
+            app.state.whisper_precision = precision
     yield
     app.state.manager.close()
     app.state.analytics.close()
@@ -169,6 +171,8 @@ def health():
         "published_exams": len(exams),
         "media_mode": settings.media_mode,
         "avatar_enabled": settings.media_mode == "avatar",
+        "whisper_device": getattr(app.state, "whisper_device", None),
+        "whisper_precision": getattr(app.state, "whisper_precision", None),
     }
 
 

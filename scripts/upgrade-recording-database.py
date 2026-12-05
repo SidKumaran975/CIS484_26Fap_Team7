@@ -48,7 +48,7 @@ def main():
         report={'database':str(path),'schema_version':c.execute('SELECT max(version) FROM schema_migrations').fetchone()[0],
             'integrity':integrity,'foreign_key_errors':len(errors),
             'rows':{t:c.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0] for t in
-                ('USER','STUDENT','INSTRUCTOR','COURSE','SECTION','EXAM','SESSION','INTERACTION','RECORDING','CLIP_RESP','CLIP_TRANS')}}
+                ('USER','STUDENT','INSTRUCTOR','COURSE','SECTION','EXAM','QUEST_BANK','QUEST_ESS','SESSION','INTERACTION','RECORDING','CLIP_RESP','CLIP_TRANS')}}
     report_path=path.parent/'recording-erd-upgrade-report.json'
     report_path.write_text(json.dumps(report,indent=2),encoding='utf-8')
     print(json.dumps(report,indent=2))

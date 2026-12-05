@@ -1,5 +1,6 @@
 """Page 10 alignment preserves existing data and real application routes."""
 import json
+from contextlib import closing
 import sqlite3
 import unittest
 from pathlib import Path
@@ -53,7 +54,7 @@ class Page10MigrationTests(unittest.TestCase):
                           {(r['from'], r['table'], r['to']) for r in c.execute('PRAGMA foreign_key_list(CLIP_RESP)')})
         backups = list((self.path.parent / 'database-backups').glob('before-erd-v5-*'))
         self.assertEqual(len(backups), 1)
-        with sqlite3.connect(backups[0]) as c:
+        with closing(sqlite3.connect(backups[0])) as c:
             self.assertEqual(c.execute('SELECT RespClipID,RecordingID FROM CLIP_RESP').fetchone(), ('t', 's'))
             self.assertEqual(c.execute('SELECT max(version) FROM schema_migrations').fetchone()[0], 4)
 

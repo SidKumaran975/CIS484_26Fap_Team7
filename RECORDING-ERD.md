@@ -1,4 +1,19 @@
-# Recording ERD — schema version 6
+# Recording ERD — schema version 10
+
+Questions now derive their exam solely through `QUEST_ESS.BankID` and
+`QUEST_BANK.ExamID`; `QUEST_ESS` no longer stores `ExamID`. The compatibility
+view `QUESTION_BANK` exposes the derived exam and retains unassigned questions.
+External IDs remain unique across all banks of an exam, enforced for question
+inserts, question updates/moves, and bank reassignment to a different exam.
+
+The backed-up version 10 migration repairs missing bank links before removing
+the column, creating a bank for the existing exam only when needed. It aborts
+on conflicting associations or derived duplicate external IDs rather than
+discarding questions. Before committing, it verifies all retained values,
+exam associations, table counts, compatibility views, `PRAGMA integrity_check`
+and `PRAGMA foreign_key_check`. Backups are named `before-question-exam-v10-*`.
+Stop both services before upgrading; use `--check-only` on the upgrade script
+below to rehearse against a temporary copy first.
 
 Version 6 keeps professor questions in the question bank and stores per-turn
 prompts and follow-up concepts on INTERACTION. Its backed-up migration removes
