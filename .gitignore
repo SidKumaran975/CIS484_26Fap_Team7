@@ -56,3 +56,13 @@ course-materials/materials/*
 
 /local-backups/
 /setup/logs/
+
+# Private migration configuration and selected avatar assets
+/secrets/
+secrets.txt
+/runtime.env
+/runtime-extra.env
+/deployment.env
+/server-implementation/site.env
+/avatar-input/
+/capstone.bundle

@@ -1,0 +1,2 @@
+Question,Key Points,Follow-up
+"Explain primary and foreign keys.","Primary key uniquely identifies a row; Primary key is unique and not null; Foreign key references a related row; Foreign keys preserve referential integrity","Give an example using Student and Enrollment tables."

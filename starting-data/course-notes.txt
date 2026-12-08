@@ -1,0 +1,6 @@
+Relational database keys
+
+A primary key uniquely identifies each row and cannot be null. A foreign key
+references a key in another table or the same table. Foreign-key constraints
+preserve referential integrity. Enrollment.StudentID can reference Student.StudentID.
+Composite keys use multiple columns together to uniquely identify a row.
